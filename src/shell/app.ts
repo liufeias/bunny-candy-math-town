@@ -1,15 +1,13 @@
 /**
  * =============================================================================
  * 应用外壳与全局场景状态机中枢（src/shell/app.ts）
- * 本次升级与修复要点：
- *   1. 进入网页自动启用全屏双阶引擎（ViewportEngine.initAutoFullscreen()）：
- *      自动尝试全屏并在首次触摸手势瞬间无缝切入全屏（用户主动退出则不再打扰）。
- *   2. 彻底重构 HUD 声音状态显示，让声音开启/关闭状态 0.1 秒清晰可见：
- *      - 常驻【语音开（翠绿发声喇叭）】/【已静音（灰色带叉喇叭）】一键切换按钮，
- *        且与家长中心设置双向实时同步；
- *      - 关卡内独立提供【读题】重播按钮，若当前为静音状态或浏览器不支持 TTS，
- *        给予明确友好的中文引导提示。
- *   3. 保持糖果小镇大厅 ↔ 纯净关卡舞台、5 题结算闭环与家长双层安全门完整无损。
+ * 本次修复与升级要点：
+ *   1. 适配全新三层策略中文语音引擎（VoiceEngine）：
+ *      将原严苛的原生 API 校验 `isTtsSupported()` 升级为全通道可用性校验
+ *      `isAnySpeechAvailable()`，彻底消除国产安卓系统默认浏览器（小米/华为/OPPO/vivo
+ *      及微信 X5 内核）因缺少 Web SpeechSynthesis 而误弹“不支持语音合成”的问题。
+ *   2. 保持“打开网页自动全屏”双阶引擎、HUD 清晰“语音开/已静音”双态分离按钮、
+ *      “读题”独立重播键、5 题一小轮通关撒花闭环及双层家长安全门完整无损。
  * =============================================================================
  */
 
@@ -88,7 +86,7 @@ class GameAppImpl {
     });
     KeyboardDispatcher.init();
 
-    // 3. 初始化音频合成引擎与安卓/iOS深度兼容中文语音引擎
+    // 3. 初始化木琴音效引擎与全安卓兼容三层中文语音引擎
     AudioEngine.setEnabled(save.sfxEnabled);
     AudioEngine.init();
     VoiceEngine.setEnabled(save.voiceEnabled);
@@ -411,7 +409,7 @@ class GameAppImpl {
       this.enterLobby(false);
     });
 
-    // 独立清晰的【语音开 / 已静音】状态切换按钮
+    // 独立清晰的【语音开 / 已静音】状态切换按钮（全通道检测，彻底兼容国产安卓浏览器）
     document.getElementById('hudVoiceToggleBtn')?.addEventListener('click', () => {
       const save = StorageEngine.getData();
       const nextVoice = !save.voiceEnabled;
@@ -421,12 +419,11 @@ class GameAppImpl {
 
       if (nextVoice) {
         AudioEngine.pop();
-        if (!VoiceEngine.isTtsSupported()) {
-          showStageToast('当前浏览器不支持语音合成，建议使用系统浏览器或 Chrome 打开', 3200);
+        if (!VoiceEngine.isAnySpeechAvailable()) {
+          showStageToast('当前设备暂不支持音频播放，请检查系统媒体音量', 2800);
           return;
         }
         showStageToast('语音读题已开启', 1600);
-        // 开启瞬间立即朗读当前题目，同时顺带完成移动端用户手势通道激活
         const textToRead = this.replaySpeechText || '语音读题已开启！';
         VoiceEngine.speak(textToRead);
       } else {
@@ -435,15 +432,14 @@ class GameAppImpl {
       }
     });
 
-    // 关卡内【读题】重播按钮
+    // 关卡内【读题】重播按钮（若当前静音则温柔提示；已开启则立即通过三层引擎朗读）
     document.getElementById('hudReplayVoiceBtn')?.addEventListener('click', () => {
       AudioEngine.pop();
-      if (!VoiceEngine.isTtsSupported()) {
-        showStageToast('当前浏览器内核不支持语音朗读，建议换用 Chrome 或系统自带浏览器', 3200);
+      if (!VoiceEngine.isAnySpeechAvailable()) {
+        showStageToast('当前设备暂不支持音频播放，请检查系统媒体音量', 2800);
         return;
       }
       if (!VoiceEngine.isEnabled()) {
-        // 孩子点“读题”时若之前处于静音，友好提醒如何开启
         showStageToast('当前处于静音状态，请点击右侧“已静音”开启声音', 2400);
         return;
       }

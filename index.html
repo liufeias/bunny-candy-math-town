@@ -8,6 +8,11 @@
     content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover"
   />
   <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <!--
+    纯静态无后端依赖站点显式声明 no-referrer：
+    确保国产安卓系统默认浏览器在自动降级调用在线中文语音流时不被第三方 Referer 策略拦截
+  -->
+  <meta name="referrer" content="no-referrer" />
 
   <title>小兔甜甜糖果屋 · 一年级数学魔法游乐场</title>
   <meta
@@ -96,15 +101,6 @@
   <!--
     ===========================================================================
     全屏一屏零滚动自适应视口框架（ViewportEngine 托管根节点）
-    架构说明：
-      1. #appViewportBackdrop 铺满物理屏幕并绘制温柔天空、飘动云朵与阳光背景。
-      2. #gameStageFrame 是受 ViewportEngine 精确缩放与旋转的统一游戏舞台：
-         - 电脑/平板横屏：居中锁定 16:10 黄金绘本比例舞台
-         - 手机默认横屏：物理横握时满屏展开；竖握时自动执行 90° 虚拟横屏投影
-         - 手机手动切竖屏：解除旋转，切换为 100dvw × 100dvh 竖屏零滚动专属舞台
-      3. 所有弹窗（modalLayer）、礼花画布（confettiCanvas）、飞行礼盒层（flyerLayer）
-         与轻提示（toastLayer）全部嵌套在 #gameStageFrame 内部，确保即使手机处于
-         虚拟 90° 横屏态，弹窗、家长安全门与粒子特效也全部自然保持正向！
     ===========================================================================
   -->
   <div id="appViewportBackdrop" class="viewport-backdrop">
@@ -118,19 +114,19 @@
 
     <!-- 统一受控游戏主舞台 -->
     <div id="gameStageFrame" class="game-stage-frame" data-layout="landscape">
-      <!-- 顶部悬浮极简 HUD 栏（进入关卡后显示，大厅模式下显示大厅专属顶栏） -->
+      <!-- 顶部悬浮极简 HUD 栏 -->
       <header id="hudLayer" class="hud-layer"></header>
 
       <!-- 核心场景渲染容器（糖果小镇大厅 或 当前已激活的学科关卡舞台） -->
       <main id="sceneLayer" class="scene-layer" aria-live="polite"></main>
 
-      <!-- 飞行道具与拖拽跟随图层（礼盒飞行动画、指针拖拽幽灵卡片均渲染在此层） -->
+      <!-- 飞行道具与拖拽跟随图层 -->
       <div id="flyerLayer" class="flyer-layer" aria-hidden="true"></div>
 
       <!-- 全舞台礼花庆祝粒子画布 -->
       <canvas id="confettiCanvas" class="confetti-canvas" aria-hidden="true"></canvas>
 
-      <!-- 统一弹窗挂载层（贴纸册、家长安全门验证、家长设置与学情报告、每轮结算礼盒） -->
+      <!-- 统一弹窗挂载层 -->
       <div id="modalLayer" class="modal-layer"></div>
 
       <!-- 舞台内悬浮温柔轻提示层 -->

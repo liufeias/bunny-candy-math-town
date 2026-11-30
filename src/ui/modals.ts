@@ -1,11 +1,11 @@
 /**
  * =============================================================================
  * 统一模态弹窗中心（src/ui/modals.ts）
- * 涵盖全站全部核心弹窗视图，并完全嵌套于 #modalLayer 舞台内部（90° 虚拟横屏下正向显示）：
- *   1. openStickerAlbumModal()    ：12 枚可爱贴纸收集册（正向成就激励）
- *   2. openParentCenterModal()    ：家长设置与动态多学科诊断报告（自动读取全部已注册插件）
- *   3. openRoundSettlementModal() ：每 5 题一小轮撒花结算礼盒弹窗（给孩子明确闭环与护眼停顿）
- *   4. closeAllModals()           ：安全关闭并同步释放键盘独占权
+ * 本次增强：
+ *   - 在家长中心【难度与系统设置】标签页中新增“当前语音引擎状态诊断 + 一键试听测试”
+ *     功能，实时展示设备正在使用“系统本地中文语音”还是“安卓兼容高清在线语音”，
+ *     方便家长一眼确认并当场试听音量与清晰度。
+ *   - 完整保留贴纸收集册、多学科动态学情诊断报告、每 5 题结算礼盒与安全清理逻辑。
  * =============================================================================
  */
 
@@ -176,9 +176,10 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
     `;
   };
 
-  /** 动态渲染通用声音/屏幕偏好与全部已注册学科的难度档位配置 */
+  /** 动态渲染通用声音/屏幕偏好、语音引擎诊断试听与全部学科难度档位配置 */
   const buildSettingsTabHtml = (): string => {
     const save = StorageEngine.getData();
+    const voiceDiag = VoiceEngine.getEngineDiagnostics();
 
     const difficultyRows = callbacks.modules
       .map((mod) => {
@@ -210,11 +211,16 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
       <div class="parent-setting-row">
         <div>
           <strong>中文语音自动读题</strong>
-          <small>解放一年级孩子识字压力，专注理解数学概念</small>
+          <small>当前引擎：${voiceDiag.label}</small>
         </div>
-        <button type="button" id="pcToggleVoice" class="jelly-btn jelly-sm ${save.voiceEnabled ? 'jelly-green' : 'jelly-soft'}">
-          ${save.voiceEnabled ? '已开启' : '已关闭'}
-        </button>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button type="button" id="pcTestVoice" class="jelly-btn jelly-sm jelly-blue">
+            试听
+          </button>
+          <button type="button" id="pcToggleVoice" class="jelly-btn jelly-sm ${save.voiceEnabled ? 'jelly-green' : 'jelly-soft'}">
+            ${save.voiceEnabled ? '已开启' : '已关闭'}
+          </button>
+        </div>
       </div>
 
       <div class="parent-setting-row">
@@ -299,6 +305,12 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
           callbacks.onDifficultyChange(modId, sel.value);
           showStageToast('难度范围已更新并自动保存');
         });
+      });
+
+      backdrop.querySelector('#pcTestVoice')?.addEventListener('click', () => {
+        AudioEngine.pop();
+        VoiceEngine.speakTest();
+        showStageToast('正在播报试听语音，请确认手机媒体音量已调大', 2400);
       });
 
       backdrop.querySelector('#pcToggleVoice')?.addEventListener('click', () => {

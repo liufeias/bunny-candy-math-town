@@ -1,14 +1,17 @@
 /* =============================================================================
    小兔甜甜糖果屋 · 绘本级专业幼儿益智游戏设计系统（src/styles/main.css）
-   本次深度优化要点：
-     1. 全元素防文字选中防线：将 user-select: none 应用至全部非输入节点，仅对
-        input/textarea 放行，彻底杜绝手机端点按或长按意外高亮选字。
-     2. 修复悬浮提示条遮挡底部按钮的问题：将 .stage-feedback-float 上移至舞台上方
-        安全区，并赋予点击立即关闭交互与柔和淡出动效，绝不遮挡糖果房按键与数字键盘。
-     3. 彻底重构 .kid-numpad 网格：采用 CSS grid-template-areas 实现横屏 6×2 满格
-        对称布局（1-5+退格 / 6-0+交卷）与竖屏 4×3 满格对称布局，彻底消除旧版错位空白。
-     4. 新增 HUD 语音开启/静音鲜明状态色（翠绿发声 vs 灰斜杠静音），一眼可辨。
-     5. 全面优化手机端与电脑端字号、糖果尺寸、大厅小屋比例与空间留白，观感更饱满立体。
+   本次精准修复与视觉质感精修：
+     1. 根治【错误提示先在右侧出现再闪跳到中间】的 CSS 动画覆盖 Bug：
+        旧版 .stage-feedback-float 使用 translateX(-50%) 居中，却调用了仅含 scale()
+        的通用 @keyframes popIn，导致动画期间 translateX(-50%) 被覆盖而向右偏移；
+        现改为专属 @keyframes popInCentered，从第 0 帧到结束全程锁定 translateX(-50%)，
+        弹出瞬间丝滑原地居中呈现，彻底杜绝偏移闪跳。
+     2. 根治【首页四座糖果小屋内容靠左、屋顶未撑满、右边留白】的布局 Bug：
+        部分移动浏览器对 <button> 容器上的 display:flex 默认采用收缩对齐，导致子元素
+        .house-roof 与 .house-body 宽度塌缩左偏；现为 .house-card 显式设置
+        align-items: stretch; width: 100%; height: 100%; 并为全部子容器声明
+        width: 100%，同时优化图标、标题、副标题字号与视觉呼吸感，4 座小屋饱满对称。
+     3. 全节点防误选文字、6×2/4×3 满格对称数字软键盘与清晰 HUD 语音状态色完整保留。
    ============================================================================= */
 
 :root {
@@ -384,7 +387,6 @@ svg {
   white-space: nowrap;
 }
 
-/* 5 题一小轮星星进度槽 */
 .hud-round-track {
   display: inline-flex;
   align-items: center;
@@ -675,16 +677,16 @@ svg {
 }
 
 /* =============================================================================
-   四、糖果小镇大厅地图（均衡立体卡片，消除大面积空白）
+   四、糖果小镇大厅地图（彻底修复按钮子项左偏，4 座小屋饱满对称居中）
    ============================================================================= */
 .lobby-scene {
   flex: 1;
   min-height: 0;
-  padding: 10px 16px 14px;
+  padding: 12px 18px 16px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .lobby-hero {
@@ -754,22 +756,31 @@ svg {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   align-items: stretch;
+  justify-items: stretch;
 }
 
+/* 关键修复：显式覆盖移动端 <button> 默认对齐，确保屋顶与内容 100% 居中撑满整张卡片 */
 .house-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  border-radius: 22px;
+  align-items: stretch;
+  justify-content: flex-start;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border-radius: 24px;
   border: 3px solid var(--house-border, var(--pink-200));
   background: #ffffff;
   overflow: hidden;
   cursor: pointer;
-  padding: 0;
   text-align: center;
+  appearance: none;
+  -webkit-appearance: none;
   box-shadow: 0 7px 0 var(--house-shadow, #fbcfe8), 0 12px 24px rgba(15, 23, 42, 0.08);
   transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.16s ease;
 }
@@ -784,77 +795,93 @@ svg {
 }
 
 .house-roof {
-  flex: 0 0 34px;
+  width: 100%;
+  flex: 0 0 38px;
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: repeating-linear-gradient(
     90deg,
     var(--house-accent, #f472b6) 0px,
-    var(--house-accent, #f472b6) 22px,
-    #ffffff 22px,
-    #ffffff 44px
+    var(--house-accent, #f472b6) 24px,
+    #ffffff 24px,
+    #ffffff 48px
   );
   border-bottom: 3px solid var(--house-border, var(--pink-200));
 }
 
 .house-badge {
-  position: absolute;
-  top: 6px;
-  left: 9px;
-  padding: 2px 9px;
+  position: relative;
+  z-index: 2;
+  padding: 3px 12px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.96);
   color: var(--house-dark, var(--pink-800));
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 900;
-  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.1);
+  border: 2px solid var(--house-border, var(--pink-200));
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
 }
 
 .house-body {
-  flex: 1;
-  padding: 12px 10px 14px;
+  width: 100%;
+  flex: 1 1 auto;
+  padding: 14px 12px 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-evenly;
-  gap: 6px;
-  background: linear-gradient(180deg, var(--house-bg, #fff7ed) 0%, #ffffff 74%);
+  gap: 8px;
+  background: linear-gradient(180deg, var(--house-bg, #fff7ed) 0%, #ffffff 78%);
+}
+
+.house-body > div {
+  width: 100%;
+  text-align: center;
 }
 
 .house-icon-wrap {
-  width: 84px;
-  height: 84px;
+  width: 92px;
+  height: 92px;
   border-radius: 50%;
   background: #ffffff;
-  border: 3px solid var(--house-border, var(--pink-200));
+  border: 3.5px solid var(--house-border, var(--pink-200));
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.07);
+  box-shadow: 0 8px 16px rgba(15, 23, 42, 0.08);
+  flex-shrink: 0;
 }
 
 .house-title {
   margin: 0;
-  font-size: 19px;
+  font-size: 21px;
   font-weight: 900;
   color: var(--ink-900);
+  letter-spacing: 0.4px;
 }
 
 .house-desc {
-  margin: 4px 0 0;
-  font-size: 13.5px;
+  margin: 5px 0 0;
+  font-size: 14px;
   font-weight: 700;
   color: var(--ink-500);
-  line-height: 1.38;
+  line-height: 1.4;
 }
 
 .house-play-tag {
-  padding: 7px 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 112px;
+  padding: 8px 20px;
   border-radius: 999px;
   background: var(--house-accent, #ec4899);
   color: #ffffff;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 900;
-  box-shadow: 0 3px 0 var(--house-dark, #be185d);
+  box-shadow: 0 4px 0 var(--house-dark, #be185d);
 }
 
 /* =============================================================================
@@ -1281,7 +1308,6 @@ svg {
   box-shadow: var(--shadow-soft);
 }
 
-/* 第 3 关：房间找主人 */
 .stage3-drop-room {
   cursor: pointer;
 }
@@ -1404,7 +1430,6 @@ svg {
   transform: scale(1.08) rotate(-4deg);
 }
 
-/* 第 4 关：摘掉魔法镜 */
 .stage4-topbar {
   flex: 0 0 auto;
   display: flex;
@@ -1504,10 +1529,7 @@ svg {
   color: var(--amber-800);
 }
 
-/* =============================================================================
-   儿童大号数字软键盘（重构为横屏 6×2 满格对称布局，零空缺、零换行错位）
-   DOM 固定 12 键顺序：1..9, 0, 退格, 提交 -> 自动映射到对称二维网格
-   ============================================================================= */
+/* 横屏 6×2 满格对称数字软键盘 */
 .kid-numpad {
   flex: 0 0 auto;
   display: grid;
@@ -1661,16 +1683,17 @@ svg {
 }
 
 /* =============================================================================
-   悬浮反馈轻横幅（移至舞台中上方安全区，永不遮挡底部房间控制键与软键盘！）
-   支持自动定时消失 + 轻点立即关闭
+   悬浮反馈轻横幅（关键修复：采用 popInCentered 动画全程锁定 translateX(-50%)，
+   彻底消除“先偏右出现再闪跳回正中间”的视觉缺陷！）
    ============================================================================= */
 .stage-feedback-float {
   position: absolute;
   left: 50%;
-  top: 72px;
+  top: 68px;
   transform: translateX(-50%);
+  transform-origin: center top;
   z-index: 85;
-  max-width: 88%;
+  max-width: 86%;
   padding: 10px 18px;
   border-radius: 16px;
   font-size: 15.5px;
@@ -1684,11 +1707,12 @@ svg {
   gap: 10px;
   cursor: pointer;
   pointer-events: auto;
+  will-change: transform, opacity;
 }
 
 .stage-feedback-float.show {
   display: inline-flex;
-  animation: popIn 0.2s ease;
+  animation: popInCentered 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .stage-feedback-float.is-ok {
@@ -1718,7 +1742,7 @@ svg {
 }
 
 /* =============================================================================
-   八、弹窗系统（贴纸册、家长安全门验证、家长中心报告、每轮通关结算）
+   八、弹窗系统
    ============================================================================= */
 .modal-backdrop {
   position: absolute;
@@ -1986,7 +2010,6 @@ svg {
 
 /* =============================================================================
    九、手机端横屏专属精细化排版（[data-device="mobile"][data-layout="landscape"]）
-   配合 700×415 高清逻辑基线，大幅提升空间利用率与字号可读性
    ============================================================================= */
 .game-stage-frame[data-device="mobile"][data-layout="landscape"] .hud-bar {
   height: 44px;
@@ -2031,20 +2054,31 @@ svg {
 }
 
 .game-stage-frame[data-device="mobile"][data-layout="landscape"] .house-roof {
-  flex: 0 0 26px;
+  flex: 0 0 30px;
+}
+
+.game-stage-frame[data-device="mobile"][data-layout="landscape"] .house-body {
+  padding: 10px 8px 12px;
+  gap: 6px;
 }
 
 .game-stage-frame[data-device="mobile"][data-layout="landscape"] .house-icon-wrap {
-  width: 72px;
-  height: 72px;
+  width: 78px;
+  height: 78px;
 }
 
 .game-stage-frame[data-device="mobile"][data-layout="landscape"] .house-title {
-  font-size: 17px;
+  font-size: 18px;
 }
 
 .game-stage-frame[data-device="mobile"][data-layout="landscape"] .house-desc {
-  font-size: 12px;
+  font-size: 12.5px;
+}
+
+.game-stage-frame[data-device="mobile"][data-layout="landscape"] .house-play-tag {
+  min-width: 98px;
+  padding: 6px 14px;
+  font-size: 13.5px;
 }
 
 .game-stage-frame[data-device="mobile"][data-layout="landscape"] .stage-workspace {
@@ -2142,7 +2176,6 @@ svg {
 
 /* =============================================================================
    十、手机手动竖屏专属自适应布局（[data-layout="portrait"]）
-   死守左十右个 50%/50% 并排铁律 + 4×3 满格对称数字软键盘
    ============================================================================= */
 .game-stage-frame[data-layout="portrait"] .hud-bar {
   height: 46px;
@@ -2202,25 +2235,31 @@ svg {
 }
 
 .game-stage-frame[data-layout="portrait"] .lobby-houses-grid {
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
 .game-stage-frame[data-layout="portrait"] .house-roof {
-  flex: 0 0 26px;
+  flex: 0 0 28px;
 }
 
 .game-stage-frame[data-layout="portrait"] .house-icon-wrap {
-  width: 66px;
-  height: 66px;
+  width: 68px;
+  height: 68px;
 }
 
 .game-stage-frame[data-layout="portrait"] .house-title {
-  font-size: 16px;
+  font-size: 16.5px;
 }
 
 .game-stage-frame[data-layout="portrait"] .house-desc {
-  font-size: 11.5px;
+  font-size: 12px;
+}
+
+.game-stage-frame[data-layout="portrait"] .house-play-tag {
+  min-width: 90px;
+  padding: 6px 12px;
+  font-size: 13px;
 }
 
 .game-stage-frame[data-layout="portrait"] .stage-workspace {
@@ -2342,7 +2381,6 @@ svg {
   font-size: 22px;
 }
 
-/* 竖屏 4×3 满格对称数字软键盘，零空缺 */
 .game-stage-frame[data-layout="portrait"] .kid-numpad {
   grid-template-columns: repeat(4, 1fr);
   grid-template-areas:
@@ -2385,6 +2423,18 @@ svg {
 @keyframes popIn {
   0% { opacity: 0; transform: scale(0.75); }
   100% { opacity: 1; transform: scale(1); }
+}
+
+/* 专用于水平居中定位元素（left: 50%; translateX(-50%)）的弹出动画，彻底杜绝偏右闪跳 */
+@keyframes popInCentered {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.86) translateY(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1) translateY(0);
+  }
 }
 
 @keyframes fadeIn {
