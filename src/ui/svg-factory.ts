@@ -9,6 +9,8 @@
  *      - 按钮内嵌迷你礼盒与迷你单糖矢量图标，实现“去文字化”直观操作。
  *   3. 角色情绪表现力：小兔/小熊/小猫/小鹿支持 idle / talk / happy / think 四种
  *      眼神与表情微变，给一年级小女孩温暖生动的情绪陪伴。
+ *   4. 本次升级：在 HUD 图标库中新增带清晰静音斜杠的 `speaker-off` 图标与专属
+ *      `replay` 读题重播图标，让声音开启/关闭状态一眼可辨。
  * =============================================================================
  */
 
@@ -79,7 +81,7 @@ export function singleCandySvg(variantIndex = 0): string {
  */
 export function miniBoxIconSvg(): string {
   return `
-    <svg viewBox="0 0 28 22" width="22" height="18" aria-hidden="true">
+    <svg viewBox="0 0 28 22" width="24" height="20" aria-hidden="true">
       <path d="M14 4 C10 0, 6 1, 8 4.5 Z M14 4 C18 0, 22 1, 20 4.5 Z" fill="#fff7ed"/>
       <rect x="2" y="5" width="24" height="15" rx="4" fill="#fff7ed" stroke="#ffffff" stroke-width="1.6"/>
       <text x="14" y="16" text-anchor="middle" fill="#ea580c" font-size="9.5" font-weight="900">10</text>
@@ -92,7 +94,7 @@ export function miniBoxIconSvg(): string {
  */
 export function miniCandyIconSvg(): string {
   return `
-    <svg viewBox="0 0 28 22" width="22" height="18" aria-hidden="true">
+    <svg viewBox="0 0 28 22" width="24" height="20" aria-hidden="true">
       <polygon points="1,6 8,10 8,12 1,16 3,11" fill="#e0f2fe"/>
       <polygon points="27,6 20,10 20,12 27,16 25,11" fill="#e0f2fe"/>
       <ellipse cx="14" cy="11" rx="7.5" ry="6.8" fill="#ffffff" stroke="#e0f2fe" stroke-width="1.2"/>
@@ -197,7 +199,7 @@ export function houseIconSvg(iconKey: string): string {
   switch (iconKey) {
     case 'factory':
       return `
-        <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="60" height="60" aria-hidden="true">
           <rect x="8" y="20" width="48" height="32" rx="9" fill="#ffedd5" stroke="#ea580c" stroke-width="2.8"/>
           <path d="M32 18 C25 8, 16 11, 20 18 Z M32 18 C39 8, 48 11, 44 18 Z" fill="#f97316"/>
           <circle cx="32" cy="18" r="3.5" fill="#ea580c"/>
@@ -211,7 +213,7 @@ export function houseIconSvg(iconKey: string): string {
       `;
     case 'shop':
       return `
-        <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="60" height="60" aria-hidden="true">
           <rect x="10" y="24" width="44" height="28" rx="8" fill="#fdf2f8" stroke="#ec4899" stroke-width="2.8"/>
           <path d="M8 26 L14 12 L50 12 L56 26 Z" fill="#f472b6" stroke="#db2777" stroke-width="2.4" stroke-linejoin="round"/>
           <rect x="23" y="34" width="18" height="18" rx="4" fill="#bae6fd" stroke="#0284c7" stroke-width="2.2"/>
@@ -222,7 +224,7 @@ export function houseIconSvg(iconKey: string): string {
       `;
     case 'apartment':
       return `
-        <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="60" height="60" aria-hidden="true">
           <rect x="8" y="16" width="22" height="36" rx="7" fill="#ffedd5" stroke="#ea580c" stroke-width="2.6"/>
           <rect x="34" y="16" width="22" height="36" rx="7" fill="#e0f2fe" stroke="#0284c7" stroke-width="2.6"/>
           <text x="19" y="41" text-anchor="middle" fill="#c2410c" font-size="18" font-weight="900">十</text>
@@ -231,7 +233,7 @@ export function houseIconSvg(iconKey: string): string {
       `;
     case 'magic-exam':
       return `
-        <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="60" height="60" aria-hidden="true">
           <rect x="12" y="10" width="34" height="44" rx="7" fill="#ffffff" stroke="#9333ea" stroke-width="2.6"/>
           <line x1="19" y1="22" x2="39" y2="22" stroke="#d8b4fe" stroke-width="3" stroke-linecap="round"/>
           <line x1="19" y1="32" x2="35" y2="32" stroke="#d8b4fe" stroke-width="3" stroke-linecap="round"/>
@@ -242,7 +244,7 @@ export function houseIconSvg(iconKey: string): string {
       `;
     default:
       return `
-        <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="60" height="60" aria-hidden="true">
           <circle cx="32" cy="32" r="22" fill="#fce7f3" stroke="#ec4899" stroke-width="3"/>
           <text x="32" y="40" text-anchor="middle" fill="#9d174d" font-size="24" font-weight="900">★</text>
         </svg>
@@ -252,15 +254,20 @@ export function houseIconSvg(iconKey: string): string {
 
 /**
  * 极简圆润 HUD 矢量图标集
+ * 明确区分 `speaker`（开启发声双波纹）、`speaker-off`（静音红斜杠）与 `replay`（重新读题）
  */
 export function hudIconSvg(
-  name: 'home' | 'speaker' | 'rotate' | 'fullscreen' | 'lock' | 'wand'
+  name: 'home' | 'speaker' | 'speaker-off' | 'replay' | 'rotate' | 'fullscreen' | 'lock' | 'wand'
 ): string {
   switch (name) {
     case 'home':
       return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 001 1h12a1 1 0 001-1V9.5"/></svg>`;
     case 'speaker':
-      return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 010 7"/><path d="M18.8 5.8a9 9 0 010 12.4"/></svg>`;
+      return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.2 8.8a4.8 4.8 0 010 6.4"/><path d="M18.6 5.8a9 9 0 010 12.4"/></svg>`;
+    case 'speaker-off':
+      return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
+    case 'replay':
+      return `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 103-6.7L3 8"/><path d="M3 3v5h5"/><polygon points="10.5 9 15.5 12 10.5 15 10.5 9" fill="currentColor" stroke="none"/></svg>`;
     case 'rotate':
       return `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="2.5"/><path d="M9 3l3-1.5L11 5"/></svg>`;
     case 'fullscreen':

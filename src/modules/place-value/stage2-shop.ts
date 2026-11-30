@@ -1,14 +1,13 @@
 /**
  * =============================================================================
  * 第 2 关控制器：糖果店接单（src/modules/place-value/stage2-shop.ts）
- * 教学目标：
- *   1. 交替进行【模式 A：看数装货】与【模式 B：看货写数】，打通“数字 ↔ 几个十和几个一”
- *      的双向瞬时反射，并刻意强化 20 等整十数“个位 0 占位”训练。
- *   2. 模式 A 中，“+1颗”与“-1颗”与第 1 关完全统一，同时支持【满十自动飞盒打包】与
- *      【借一拆十自动飞盒拆开】，动画播放期间自动锁定全部按钮，杜绝连点并发竞态。
- *   3. 模式 B 严格接入全局唯一 KeyboardDispatcher，支持平板大号软键盘与电脑实体键盘
- *      精准单次输入，彻底消除重复触发 Bug。
- *   4. 反馈横幅悬浮于舞台底部不挤压布局，全程零滚动；答错时用温和结果对比引导自纠错。
+ * 本次修复与体验优化：
+ *   1. 彻底修复“错误提示出现后一直不消失”的 Bug：
+ *      引入受托管的 feedbackTimerId，纠错提示在 3.8 秒后自动平滑淡出隐藏，
+ *      同时支持孩子轻点提示条立即关闭，且操作任意加减/数字键时即时收起提示。
+ *   2. 结合全新定位的上方安全区悬浮提示，彻底不再遮挡左房底部的“-1盒 / +1盒”按钮。
+ *   3. 顶部小动物对话条支持直接点击重听语音，方便低龄儿童随时再听一遍题目。
+ *   4. 保留完整的满十打包飞盒、借一拆十飞盒、双向建构与单例键盘输入能力。
  * =============================================================================
  */
 
@@ -39,6 +38,9 @@ import { PlaceValueQuestionFactory } from './questions';
 
 type ShopOrderMode = 'pack' | 'read';
 
+/** 纠错提示条默认自动消失时长（毫秒） */
+const HINT_AUTO_HIDE_MS = 3800;
+
 export class Stage2ShopController implements StageController {
   private ctx: StageRuntimeContext | null = null;
   private readonly timers = new ScopedTimerManager();
@@ -60,6 +62,8 @@ export class Stage2ShopController implements StageController {
 
   private solved = false;
   private currentMood: CharacterMood = 'idle';
+  private currentOrderSpeech = '';
+  private feedbackTimerId: number | null = null;
   private unsubVoice: (() => void) | null = null;
 
   public mount(ctx: StageRuntimeContext): void {
@@ -78,6 +82,7 @@ export class Stage2ShopController implements StageController {
   }
 
   public unmount(): void {
+    this.clearFeedbackTimer();
     this.timers.clearAll();
     clearAllFlyers();
     KeyboardDispatcher.clearStageHandler();
@@ -95,6 +100,7 @@ export class Stage2ShopController implements StageController {
    */
   private startNextOrder(): void {
     if (!this.ctx) return;
+    this.clearFeedbackTimer();
     this.timers.clearAll();
     clearAllFlyers();
     KeyboardDispatcher.clearStageHandler();
@@ -106,7 +112,6 @@ export class Stage2ShopController implements StageController {
     this.mode = this.orderCounter % 2 === 0 ? 'pack' : 'read';
 
     const diff = this.ctx.difficultyId;
-    // 每轮第 4 题在 11-20 范围下专门出 20，巩固整十数个位 0 占位
     if (this.orderCounter % 5 === 3 && diff === '11-20') {
       this.targetNumber = 20;
     } else {
@@ -127,14 +132,14 @@ export class Stage2ShopController implements StageController {
   }
 
   /* =========================================================================
-     模式 A：看数装货（支持就近加减 + 满十打包飞盒 + 借一拆十飞盒）
+     模式 A：看数装货（就近加减 + 满十打包飞盒 + 借一拆十飞盒）
      ========================================================================= */
   private renderPackMode(): void {
     if (!this.ctx) return;
 
     this.ctx.mountEl.innerHTML = `
       <div class="stage-workspace">
-        <div class="guide-strip">
+        <div class="guide-strip is-clickable" id="s2GuideStrip" title="点我可以再听一遍题目">
           <div class="guide-character char-mood-idle" id="s2CharAvatar">
             ${animalSvg(this.customer.id, 44, 'idle')}
           </div>
@@ -204,11 +209,18 @@ export class Stage2ShopController implements StageController {
           </div>
         </div>
 
-        <div id="s2Feedback" class="stage-feedback-float" role="status"></div>
+        <div id="s2Feedback" class="stage-feedback-float" role="status" title="点击可立即关闭提示"></div>
       </div>
     `;
 
     this.refreshPackShelves();
+    this.bindFeedbackDismiss();
+
+    this.getEl('s2GuideStrip')?.addEventListener('click', (e) => {
+      if (e.target instanceof Element && e.target.closest('#s2SubmitPack')) return;
+      AudioEngine.pop();
+      VoiceEngine.speak(this.currentOrderSpeech);
+    });
 
     this.getEl('s2AddBox')?.addEventListener('click', () => {
       if (this.solved || this.isAnimating || this.tens >= 9) {
@@ -236,14 +248,11 @@ export class Stage2ShopController implements StageController {
     this.getEl('s2SubCandy')?.addEventListener('click', () => this.packRemoveOneCandy());
     this.getEl('s2SubmitPack')?.addEventListener('click', () => this.checkPackAnswer());
 
-    const speech = `${this.customer.name}想买${this.targetNumber}颗糖果！想一想需要几大盒和几颗散糖呢？`;
-    this.ctx.setReplaySpeech(speech);
-    VoiceEngine.speak(speech);
+    this.currentOrderSpeech = `${this.customer.name}想买${this.targetNumber}颗糖果！想一想需要几大盒和几颗散糖呢？`;
+    this.ctx.setReplaySpeech(this.currentOrderSpeech);
+    VoiceEngine.speak(this.currentOrderSpeech);
   }
 
-  /**
-   * 模式 A：加 1 颗散糖（满 10 颗自动触发飞盒进十位房）
-   */
   private packAddOneCandy(): void {
     if (!this.ctx || this.solved || this.isAnimating) return;
     if (this.tens >= 9 && this.ones >= 9) {
@@ -296,10 +305,6 @@ export class Stage2ShopController implements StageController {
     }, 440);
   }
 
-  /**
-   * 模式 A：减 1 颗散糖（与第 1 关完全统一的“借一拆十”完整动画联动）
-   * 当右边个位房为 0 且左边十位房有整盒时，1 盒飞回个位房拆成 10 颗并拿走 1 颗，剩余 9 颗。
-   */
   private packRemoveOneCandy(): void {
     if (!this.ctx || this.solved || this.isAnimating) return;
     if (this.tens === 0 && this.ones === 0) {
@@ -316,7 +321,6 @@ export class Stage2ShopController implements StageController {
       return;
     }
 
-    // 右房为空且左房有整盒 -> 执行借一拆十！
     this.isAnimating = true;
     this.setPackControlsDisabled(true);
 
@@ -393,7 +397,8 @@ export class Stage2ShopController implements StageController {
 
       this.showFeedback(
         'ok',
-        `太棒啦！${this.targetNumber} 正好是 ${expT} 盒（${expT}个十）和 ${expO} 颗（${expO}个一）！`
+        `太棒啦！${this.targetNumber} 正好是 ${expT} 盒（${expT}个十）和 ${expO} 颗（${expO}个一）！`,
+        1900
       );
       VoiceEngine.speak(`太棒啦！${this.targetNumber}正好是${expT}个十和${expO}个一！奖励一颗小星星！`);
 
@@ -407,7 +412,8 @@ export class Stage2ShopController implements StageController {
       if (this.tens === expO && this.ones === expT) {
         this.showFeedback(
           'hint',
-          `你装了 ${userVal} 颗，好像把盒和颗放反啦！${this.targetNumber} 左边十位是 ${expT}，需要 ${expT} 大盒哦～`
+          `你装了 ${userVal} 颗，好像把盒和颗放反啦！${this.targetNumber} 左边十位是 ${expT}，需要 ${expT} 大盒哦～`,
+          HINT_AUTO_HIDE_MS
         );
         VoiceEngine.speak(
           `哎呀，你装成了${userVal}颗，好像把盒和颗放反啦！${this.targetNumber}左边十位是${expT}，需要${expT}大盒哦！`
@@ -415,7 +421,8 @@ export class Stage2ShopController implements StageController {
       } else {
         this.showFeedback(
           'hint',
-          `现在装了 ${this.tens} 盒 ${this.ones} 颗（共 ${userVal} 颗），${this.customer.name}想要 ${this.targetNumber} 颗，快调一调吧！`
+          `现在装了 ${this.tens} 盒 ${this.ones} 颗（共 ${userVal} 颗），${this.customer.name}想要 ${this.targetNumber} 颗，快调一调吧！`,
+          HINT_AUTO_HIDE_MS
         );
         VoiceEngine.speak(
           `你现在装了${userVal}颗，${this.customer.name}想要${this.targetNumber}颗哦，看看十位是${expT}，个位是${expO}，再调一调吧！`
@@ -425,7 +432,7 @@ export class Stage2ShopController implements StageController {
   }
 
   /* =========================================================================
-     模式 B：看货写数（展示双房糖果，孩子用软键盘或实体键盘填入 几个十、几个一、合起来是几）
+     模式 B：看货写数
      ========================================================================= */
   private renderReadMode(): void {
     if (!this.ctx) return;
@@ -444,7 +451,7 @@ export class Stage2ShopController implements StageController {
 
     this.ctx.mountEl.innerHTML = `
       <div class="stage-workspace">
-        <div class="guide-strip">
+        <div class="guide-strip is-clickable" id="s2GuideStrip" title="点我可以再听一遍题目">
           <div class="guide-character char-mood-idle" id="s2CharAvatar">
             ${animalSvg(this.customer.id, 44, 'idle')}
           </div>
@@ -457,7 +464,7 @@ export class Stage2ShopController implements StageController {
 
         <div class="stage2-read-split">
           <div class="candy-house-shell" style="flex:1 1 auto;">
-            <div class="candy-awning-roof" style="flex:0 0 24px;"></div>
+            <div class="candy-awning-roof" style="flex:0 0 22px;"></div>
             <div class="candy-rooms-pair">
               <section class="candy-room candy-room-tens">
                 <div class="candy-room-head">
@@ -494,14 +501,22 @@ export class Stage2ShopController implements StageController {
           </div>
         </div>
 
-        <div id="s2Feedback" class="stage-feedback-float" role="status"></div>
+        <div id="s2Feedback" class="stage-feedback-float" role="status" title="点击可立即关闭提示"></div>
       </div>
     `;
+
+    this.bindFeedbackDismiss();
+
+    this.getEl('s2GuideStrip')?.addEventListener('click', () => {
+      AudioEngine.pop();
+      VoiceEngine.speak(this.currentOrderSpeech);
+    });
 
     [0, 1, 2].forEach((idx) => {
       this.getEl(`s2Slot${idx}`)?.addEventListener('click', () => {
         if (this.solved) return;
         AudioEngine.pop();
+        this.hideFeedback();
         this.activeReadSlot = idx;
         this.refreshReadSlots();
       });
@@ -521,7 +536,6 @@ export class Stage2ShopController implements StageController {
       }
     });
 
-    // 通过全局唯一 KeyboardDispatcher 绑定物理键盘输入，绝无重复触发
     KeyboardDispatcher.setStageHandler((action) => {
       if (this.solved || this.mode !== 'read') return;
       if (action.type === 'digit') {
@@ -536,9 +550,9 @@ export class Stage2ShopController implements StageController {
       }
     });
 
-    const speech = '数一数左边十位房有几盒，右边个位房有几颗，合起来是多少呢？';
-    this.ctx.setReplaySpeech(speech);
-    VoiceEngine.speak(speech);
+    this.currentOrderSpeech = '数一数左边十位房有几盒，右边个位房有几颗，合起来是多少呢？';
+    this.ctx.setReplaySpeech(this.currentOrderSpeech);
+    VoiceEngine.speak(this.currentOrderSpeech);
   }
 
   private inputReadDigit(digit: string): void {
@@ -600,7 +614,8 @@ export class Stage2ShopController implements StageController {
 
       this.showFeedback(
         'ok',
-        `全对啦！${this.tens} 个十和 ${this.ones} 个一合起来就是 ${this.targetNumber}！`
+        `全对啦！${this.tens} 个十和 ${this.ones} 个一合起来就是 ${this.targetNumber}！`,
+        1900
       );
       VoiceEngine.speak(`太棒啦！${this.tens}个十和${this.ones}个一合起来就是${this.targetNumber}！奖励一颗小星星！`);
 
@@ -614,7 +629,8 @@ export class Stage2ShopController implements StageController {
 
       this.showFeedback(
         'hint',
-        `黄色小框再数一数哦～ 左边有 ${this.tens} 盒，右边有 ${this.ones} 颗，按“左十右个”拼起来！`
+        `黄色小框再数一数哦～ 左边有 ${this.tens} 盒，右边有 ${this.ones} 颗，按“左十右个”拼起来！`,
+        HINT_AUTO_HIDE_MS
       );
       VoiceEngine.speak('黄色小框再数一数吧，左边是十位，右边是个位哦！');
     }
@@ -627,16 +643,57 @@ export class Stage2ShopController implements StageController {
     }, 2000);
   }
 
-  private showFeedback(kind: 'ok' | 'hint', text: string): void {
+  private bindFeedbackDismiss(): void {
+    this.getEl('s2Feedback')?.addEventListener('click', () => {
+      this.hideFeedback();
+    });
+  }
+
+  /**
+   * 展示带自动超时消失与手动点击关闭能力的悬浮提示条
+   */
+  private showFeedback(kind: 'ok' | 'hint', text: string, autoHideMs = HINT_AUTO_HIDE_MS): void {
+    this.clearFeedbackTimer();
     const el = this.getEl('s2Feedback');
     if (!el) return;
+
     el.className = `stage-feedback-float show is-${kind}`;
-    el.textContent = text;
+    el.innerHTML = '';
+
+    const textSpan = document.createElement('span');
+    textSpan.textContent = text;
+    el.appendChild(textSpan);
+
+    if (kind === 'hint') {
+      const closeChip = document.createElement('span');
+      closeChip.className = 'feedback-close-chip';
+      closeChip.setAttribute('aria-hidden', 'true');
+      closeChip.textContent = '×';
+      el.appendChild(closeChip);
+    }
+
+    if (autoHideMs > 0) {
+      this.feedbackTimerId = this.timers.setTimeout(() => {
+        this.feedbackTimerId = null;
+        this.hideFeedback();
+      }, autoHideMs);
+    }
   }
 
   private hideFeedback(): void {
+    this.clearFeedbackTimer();
     const el = this.getEl('s2Feedback');
-    if (el) el.className = 'stage-feedback-float';
+    if (el) {
+      el.className = 'stage-feedback-float';
+      el.textContent = '';
+    }
+  }
+
+  private clearFeedbackTimer(): void {
+    if (this.feedbackTimerId !== null) {
+      this.timers.clearTimeout(this.feedbackTimerId);
+      this.feedbackTimerId = null;
+    }
   }
 
   private setCharacterMood(mood: CharacterMood): void {

@@ -1,18 +1,18 @@
 /**
  * =============================================================================
- * 跨端三态自适应视口与横竖屏引擎（src/core/viewport.ts）
- * 设计目标：
- *   1. 实现“电脑端 16:10 居中绘本画框 + 手机端默认横屏 + 手动切换竖屏”三态无缝切换。
- *   2. 攻克移动端浏览器平台限制：iOS Safari 与非全屏 Android 浏览器禁止强制锁定物理方向，
- *      因此当手机处于“默认/强制横屏”却被竖握打开时，引擎自动启动【90° 虚拟横屏视口投影】，
- *      将整个游戏舞台（含 HUD、弹窗、礼花画布、拖拽幽灵层）整体硬件旋转 90° 并满屏铺开。
- *   3. 严格保证全端一屏零滚动：自动计算最优逻辑分辨率与等比缩放倍率，任何屏幕下都不溢出。
- *   4. 提供数学级精确的 `clientToStagePoint(clientX, clientY)` 逆变换函数，确保在任意
- *      缩放与 90° 旋转下，指针拖拽与礼盒飞行动画坐标 100% 精准贴合。
- * 本次类型健壮性修复：
- *   - 废弃直接 extends ScreenOrientation 的 LockableScreenOrientation，改用独立结构化
- *     兼容接口 ScreenOrientationCompat，彻底消除 TypeScript 5.7+ 中与内置必选方法
- *     ScreenOrientation.unlock() 冲突导致的 TS2430 错误，并免疫未来 DOM 类型库升级差异。
+ * 跨端三态自适应视口、自动全屏与横竖屏引擎（src/core/viewport.ts）
+ * 本次深度优化要点：
+ *   1. 手机端高清大字比例调优：
+ *      将手机横屏基准逻辑尺寸由 840×500 精细优化为 700×415，在 390×844 / 412×915 等
+ *      主流全面屏手机上缩放倍率由 0.78 提升至 0.94~0.99，字体、糖果与果冻按键物理尺寸
+ *      直观放大 20%+，彻底消除手机端字小、画面拉伸空旷的问题。
+ *   2. 自动进入全屏双阶策略（initAutoFullscreen）：
+ *      - 页面启动即刻静默尝试进入全屏（兼容 Kiosk / 允许自动全屏的 WebView）；
+ *      - 若被主流浏览器“需要用户手势才能全屏”的安全策略拦截，自动挂载无侵入首次手势
+ *        捕获器：用户第一次点击屏幕任意游戏区域时自动无缝进入全屏（并在横屏模式下尝试
+ *        锁定原生横屏方向）；
+ *      - 严格尊重用户显式退出意图：一旦手动点击 HUD 按钮退出全屏，本会话不再强制重进。
+ *   3. 保持精确逆变换 `clientToStagePoint(clientX, clientY)`，90° 虚拟横屏拖拽与飞盒零偏差。
  * =============================================================================
  */
 
@@ -26,11 +26,7 @@ import type {
 
 export type ViewportChangeListener = (snapshot: ViewportSnapshot) => void;
 
-/**
- * 屏幕方向锁定结构化兼容接口
- * 不直接继承 lib.dom.d.ts 中的 ScreenOrientation，避免与不同版本内置类型库中
- * lock / unlock 可选性或参数联合类型产生继承冲突，运行时通过 typeof 安全校验调用。
- */
+/** 屏幕方向锁定结构化兼容接口（避免与 lib.dom.d.ts 内置 ScreenOrientation 继承冲突） */
 interface ScreenOrientationCompat {
   lock?: (orientation: 'any' | 'natural' | 'landscape' | 'portrait') => Promise<void>;
   unlock?: () => void;
@@ -54,13 +50,16 @@ const DESKTOP_LANDSCAPE_H = 600;
 const DESKTOP_PORTRAIT_W = 412;
 const DESKTOP_PORTRAIT_H = 720;
 
-/** 手机横屏/虚拟横屏的最小安全逻辑尺寸（确保左右双房与底部按钮永不拥挤） */
-const MOBILE_LANDSCAPE_MIN_W = 840;
-const MOBILE_LANDSCAPE_MIN_H = 500;
+/**
+ * 手机横屏/虚拟横屏优化逻辑基线（700×415）
+ * 使主流手机在满屏铺开的同时维持 0.87~1.00 的高缩放比，文字与触控按键饱满清晰不显小
+ */
+const MOBILE_LANDSCAPE_MIN_W = 700;
+const MOBILE_LANDSCAPE_MIN_H = 415;
 
-/** 手机竖屏的最小安全逻辑尺寸（保证 50%/50% 左十右个双房清晰可读） */
-const MOBILE_PORTRAIT_MIN_W = 368;
-const MOBILE_PORTRAIT_MIN_H = 640;
+/** 手机竖屏优化逻辑基线（360×620） */
+const MOBILE_PORTRAIT_MIN_W = 360;
+const MOBILE_PORTRAIT_MIN_H = 620;
 
 class ViewportEngineImpl {
   private stageEl: HTMLElement | null = null;
@@ -68,6 +67,8 @@ class ViewportEngineImpl {
   private listeners = new Set<ViewportChangeListener>();
   private resizeRafId: number | null = null;
   private initialized = false;
+  private autoFullscreenArmed = false;
+  private userOptedOutFullscreen = false;
 
   private snapshot: ViewportSnapshot = {
     logicalWidth: DESKTOP_LANDSCAPE_W,
@@ -103,7 +104,6 @@ class ViewportEngineImpl {
       window.addEventListener('resize', scheduleRecalc, { passive: true });
       window.addEventListener('orientationchange', scheduleRecalc, { passive: true });
 
-      // 监听移动端虚拟键盘/浏览器地址栏收起引发的 visualViewport 变化
       if (window.visualViewport) {
         window.visualViewport.addEventListener('resize', scheduleRecalc, { passive: true });
       }
@@ -113,16 +113,77 @@ class ViewportEngineImpl {
   }
 
   /**
+   * 启动“打开即全屏”双阶引擎：
+   *   阶段 1：立即尝试调用全屏 API（WebView / Kiosk / 已授权浏览器可直接生效）；
+   *   阶段 2：若受现代浏览器用户手势限制未立即生效，自动在首次交互手势时无缝切入全屏。
+   */
+  public initAutoFullscreen(): void {
+    if (this.autoFullscreenArmed || typeof window === 'undefined') {
+      return;
+    }
+    this.autoFullscreenArmed = true;
+
+    if (!this.isFullscreenSupported() || this.isFullscreenActive()) {
+      return;
+    }
+
+    // 阶段 1：尝试直接静默进入全屏
+    void this.enterFullscreen().then((entered) => {
+      if (entered || this.userOptedOutFullscreen) {
+        return;
+      }
+
+      // 阶段 2：浏览器要求用户手势 -> 监听首次有效点击/触摸，自动无缝进入全屏
+      const onFirstGesture = (e: Event): void => {
+        if (this.userOptedOutFullscreen || this.isFullscreenActive()) {
+          cleanup();
+          return;
+        }
+        // 若首次点击恰好是全屏切换按钮本身，交由按钮自身逻辑处理避免冲突
+        const target = e.target;
+        if (target instanceof Element && target.closest('#hudFullscreenBtn')) {
+          cleanup();
+          return;
+        }
+
+        void this.enterFullscreen().then((ok) => {
+          if (ok) {
+            cleanup();
+          }
+        });
+      };
+
+      const cleanup = (): void => {
+        window.removeEventListener('pointerup', onFirstGesture, true);
+        window.removeEventListener('click', onFirstGesture, true);
+        window.removeEventListener('keydown', onFirstGesture, true);
+      };
+
+      window.addEventListener('pointerup', onFirstGesture, true);
+      window.addEventListener('click', onFirstGesture, true);
+      window.addEventListener('keydown', onFirstGesture, true);
+    });
+  }
+
+  /**
    * 设置方向偏好并立即重新计算舞台投影
    */
   public setPreference(pref: OrientationPreference): void {
     this.preference = pref;
     this.recalculate();
+
+    // 若当前已在全屏状态，同步更新原生屏幕方向锁以匹配用户新偏好
+    if (this.isFullscreenActive()) {
+      if (this.snapshot.layout === 'landscape') {
+        void this.tryLockOrientation('landscape');
+      } else {
+        void this.tryLockOrientation('portrait');
+      }
+    }
   }
 
   /**
    * 一键在“横屏”与“竖屏”之间手动切换（供顶部 HUD 按钮调用）
-   * @returns 切换后的新方向偏好
    */
   public toggleOrientation(): OrientationPreference {
     const nextPref: OrientationPreference = this.snapshot.layout === 'landscape' ? 'portrait' : 'landscape';
@@ -131,14 +192,14 @@ class ViewportEngineImpl {
   }
 
   /**
-   * 获取当前视口快照（浅拷贝保护内部状态不被外部意外篡改）
+   * 获取当前视口快照
    */
   public getSnapshot(): ViewportSnapshot {
     return { ...this.snapshot };
   }
 
   /**
-   * 订阅视口布局变化通知（例如横竖屏切换后刷新 HUD 图标文本）
+   * 订阅视口布局变化通知
    */
   public subscribe(listener: ViewportChangeListener): () => void {
     this.listeners.add(listener);
@@ -148,7 +209,7 @@ class ViewportEngineImpl {
   }
 
   /**
-   * 检测当前物理视口尺寸（优先读取 visualViewport 以避开手机浏览器底部浮动地址栏遮挡）
+   * 检测当前物理视口尺寸（优先读取 visualViewport 避开手机浏览器底部地址栏遮挡）
    */
   private getViewportSize(): { vw: number; vh: number } {
     const vv = typeof window !== 'undefined' ? window.visualViewport : null;
@@ -159,7 +220,6 @@ class ViewportEngineImpl {
 
   /**
    * 判定设备形态：桌面/大平板 vs 手机
-   * 结合短边尺寸与指针精度双重判断，避免高分辨率旗舰手机被误判为桌面端
    */
   private detectDevice(vw: number, vh: number): DeviceCategory {
     const minSide = Math.min(vw, vh);
@@ -191,8 +251,6 @@ class ViewportEngineImpl {
     const { vw, vh } = this.getViewportSize();
     const device = this.detectDevice(vw, vh);
     const isPhysicallyLandscape = vw >= vh;
-
-    // 1. 决定逻辑版面：手机默认横屏（auto -> landscape），用户显式选择竖屏时才切竖屏
     const layout: EffectiveLayout = this.preference === 'portrait' ? 'portrait' : 'landscape';
 
     let logicalWidth = DESKTOP_LANDSCAPE_W;
@@ -203,26 +261,25 @@ class ViewportEngineImpl {
 
     if (layout === 'landscape') {
       if (device === 'desktop' && isPhysicallyLandscape) {
-        // 场景 A：电脑端或大平板横屏 -> 居中 16:10 精致绘本画框，最大放大不超过 1.38 倍防大屏过散
+        // 场景 A：电脑端或大平板横屏 -> 居中 16:10 精致绘本画框
         isFramed = true;
         rotationDeg = 0;
-        const padX = vw >= 1100 ? 44 : 20;
-        const padY = vh >= 700 ? 36 : 18;
+        const padX = vw >= 1100 ? 40 : 18;
+        const padY = vh >= 700 ? 32 : 16;
         const availW = Math.max(300, vw - padX);
         const availH = Math.max(240, vh - padY);
         logicalWidth = DESKTOP_LANDSCAPE_W;
         logicalHeight = DESKTOP_LANDSCAPE_H;
         scale = Math.min(availW / logicalWidth, availH / logicalHeight, 1.38);
       } else if (isPhysicallyLandscape) {
-        // 场景 B：手机物理横握 -> 满屏铺开，同时保障不低于最小逻辑安全尺寸
+        // 场景 B：手机物理横握 -> 满屏铺开，以 700×415 为基线保持饱满大字体
         isFramed = false;
         rotationDeg = 0;
         scale = Math.min(vw / MOBILE_LANDSCAPE_MIN_W, vh / MOBILE_LANDSCAPE_MIN_H);
         logicalWidth = vw / scale;
         logicalHeight = vh / scale;
       } else {
-        // 场景 C：手机竖握打开默认横屏（或桌面窄窗强制横屏）-> 90° 顺时针虚拟横屏投影！
-        // 旋转后舞台逻辑宽沿物理纵轴 vh 铺开，舞台逻辑高沿物理横轴 vw 铺开
+        // 场景 C：手机竖握打开默认横屏 -> 90° 顺时针虚拟横屏投影，700×415 基线大幅放大视觉比例
         isFramed = false;
         rotationDeg = 90;
         scale = Math.min(vh / MOBILE_LANDSCAPE_MIN_W, vw / MOBILE_LANDSCAPE_MIN_H);
@@ -233,15 +290,13 @@ class ViewportEngineImpl {
       // 场景 D：用户手动切换为竖屏模式
       rotationDeg = 0;
       if (device === 'desktop' || isPhysicallyLandscape) {
-        // 宽屏设备下选择竖屏：居中呈现精美竖屏画框
         isFramed = true;
-        const availW = Math.max(280, vw - 28);
-        const availH = Math.max(360, vh - 28);
+        const availW = Math.max(280, vw - 24);
+        const availH = Math.max(360, vh - 24);
         logicalWidth = DESKTOP_PORTRAIT_W;
         logicalHeight = DESKTOP_PORTRAIT_H;
         scale = Math.min(availW / logicalWidth, availH / logicalHeight, 1.25);
       } else {
-        // 手机物理竖握 + 竖屏模式：100% 铺满整个屏幕零黑边
         isFramed = false;
         scale = Math.min(vw / MOBILE_PORTRAIT_MIN_W, vh / MOBILE_PORTRAIT_MIN_H);
         logicalWidth = vw / scale;
@@ -249,12 +304,10 @@ class ViewportEngineImpl {
       }
     }
 
-    // 防止异常小数精度引发 1px 边缘闪烁
     const safeLogicalW = Math.round(logicalWidth * 100) / 100;
     const safeLogicalH = Math.round(logicalHeight * 100) / 100;
     const safeScale = Math.max(0.25, Math.round(scale * 10000) / 10000);
 
-    // 2. 应用硬件加速样式至 #gameStageFrame
     this.stageEl.style.width = `${safeLogicalW}px`;
     this.stageEl.style.height = `${safeLogicalH}px`;
     this.stageEl.style.transform =
@@ -268,7 +321,6 @@ class ViewportEngineImpl {
     this.stageEl.classList.toggle('is-framed', isFramed);
     this.stageEl.classList.toggle('is-fullscreen', !isFramed);
 
-    // 3. 更新内部快照并通知全部订阅者
     this.snapshot = {
       logicalWidth: safeLogicalW,
       logicalHeight: safeLogicalH,
@@ -289,13 +341,7 @@ class ViewportEngineImpl {
   }
 
   /**
-   * 数学级精确逆变换：将浏览器物理视口坐标 (clientX, clientY) 映射为
-   * 舞台本地坐标系 (x, y)（原点位于 #gameStageFrame 左上角）。
-   * 推导校验：
-   *   CSS 变换为 translate(-50%, -50%) rotate(R) scale(s)，舞台中心对应其包围盒中心 (cx, cy)。
-   *   - 当 R = 0° ： dx =  s * lx, dy =  s * ly  ==>  lx =  dx / s, ly =  dy / s
-   *   - 当 R = 90°： dx = -s * ly, dy =  s * lx  ==>  lx =  dy / s, ly = -dx / s
-   *   最终 localX = lx + logicalWidth / 2, localY = ly + logicalHeight / 2。
+   * 数学级精确逆变换：将浏览器物理视口坐标 (clientX, clientY) 映射为舞台本地坐标系 (x, y)
    */
   public clientToStagePoint(clientX: number, clientY: number): StagePoint {
     if (!this.stageEl) {
@@ -345,17 +391,45 @@ class ViewportEngineImpl {
   }
 
   /**
-   * 切换全屏模式；在 Android 手机进入全屏时自动尝试调用原生横屏锁定以获得最佳游戏体验
+   * 主动请求进入全屏，并在横屏模式下同步尝试锁定原生横屏方向
+   */
+  public async enterFullscreen(): Promise<boolean> {
+    if (!this.isFullscreenSupported()) {
+      return false;
+    }
+    if (this.isFullscreenActive()) {
+      return true;
+    }
+
+    const docEl = document.documentElement as WebkitHTMLElement;
+    try {
+      if (docEl.requestFullscreen) {
+        await docEl.requestFullscreen();
+      } else if (docEl.webkitRequestFullscreen) {
+        await docEl.webkitRequestFullscreen();
+      }
+
+      if (this.snapshot.layout === 'landscape') {
+        await this.tryLockOrientation('landscape');
+      }
+      return this.isFullscreenActive();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 切换全屏模式（用户主动点击退出时记录偏好，不再自动强制重进）
    */
   public async toggleFullscreen(): Promise<boolean> {
     if (!this.isFullscreenSupported()) {
       return false;
     }
     const doc = document as WebkitDocument;
-    const docEl = document.documentElement as WebkitHTMLElement;
 
     try {
       if (this.isFullscreenActive()) {
+        this.userOptedOutFullscreen = true;
         if (doc.exitFullscreen) {
           await doc.exitFullscreen();
         } else if (doc.webkitExitFullscreen) {
@@ -365,30 +439,21 @@ class ViewportEngineImpl {
         return false;
       }
 
-      if (docEl.requestFullscreen) {
-        await docEl.requestFullscreen();
-      } else if (docEl.webkitRequestFullscreen) {
-        await docEl.webkitRequestFullscreen();
-      }
-
-      // 全屏成功后，若当前为横屏布局，顺带尝试锁定原生屏幕方向（不支持的设备静默忽略）
-      if (this.snapshot.layout === 'landscape') {
-        await this.tryLockLandscapeOrientation();
-      }
-      return true;
+      this.userOptedOutFullscreen = false;
+      return await this.enterFullscreen();
     } catch {
       return false;
     }
   }
 
-  private async tryLockLandscapeOrientation(): Promise<void> {
+  private async tryLockOrientation(mode: 'landscape' | 'portrait'): Promise<void> {
     try {
       const orientation = window.screen?.orientation as unknown as ScreenOrientationCompat | undefined;
       if (orientation && typeof orientation.lock === 'function') {
-        await orientation.lock('landscape');
+        await orientation.lock(mode);
       }
     } catch {
-      // iOS Safari 及部分桌面浏览器不支持方向锁定，依赖虚拟横屏引擎兜底即可
+      // iOS Safari 及部分桌面浏览器不支持原生方向锁定，由虚拟横屏投影无缝兜底
     }
   }
 

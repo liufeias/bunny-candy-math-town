@@ -1,15 +1,13 @@
 /**
  * =============================================================================
  * 第 3 关控制器：房间找主人（src/modules/place-value/stage3-apartment.ts）
- * 教学目标：
- *   1. 专治一年级纸面练习最高频陷阱：题目故意以 75% 概率“先说个位、再说十位”
- *      （例如“个位上是 4，十位上是 1”），训练孩子不再机械从左往右抄数字。
- *   2. 搭载自研跨端 PointerDragManager：同时支持“直接手指/鼠标拖进房间”与
- *      “点一下卡片、再点一下房间”双交互；即便手机处于 90° 虚拟横屏，拖拽幽灵卡片
- *      依然 100% 精准贴手。
- *   3. 视觉因果自纠错：若孩子误把“个位上的 4”放进左边十位房，左房瞬间弹出 4 大盒
- *      （40 颗糖）并温和语音提醒，让孩子亲眼看到“放错房间会变大 10 倍”，自我顿悟！
- *   4. 每张数字卡片分配独立 cardId，完美兼容 11、22 等十位个位数字相同的特殊题。
+ * 本次修复与体验优化：
+ *   1. 彻底修复错误提示条可能残留不消失的 Bug：
+ *      引入受托管的 feedbackTimerId，所有错误提示在规定时长（3.4 秒）后自动消失，
+ *      同时支持点击提示条上的“×”立即关闭，且在用户点选/拖拽新卡片时即刻收起提示。
+ *   2. 顶部小兔读题气泡支持直接点按重播当前题目语音，方便一年级孩子随时再听一遍。
+ *   3. 完整保留自研跨端 PointerDragManager（支持手机 90° 虚拟横屏精准贴手拖拽 +
+ *      点击双交互）与“放错十位房立刻弹出 N 大盒（N×10 颗糖）”视觉因果自纠错演示。
  * =============================================================================
  */
 
@@ -34,6 +32,9 @@ interface NumberCardItem {
   used: boolean;
 }
 
+/** 纠错提示条自动消失时长（毫秒，略长于 2.2s 房间复位演示，确保孩子看清后自动收起） */
+const HINT_AUTO_HIDE_MS = 3400;
+
 export class Stage3ApartmentController implements StageController {
   private ctx: StageRuntimeContext | null = null;
   private readonly timers = new ScopedTimerManager();
@@ -52,6 +53,8 @@ export class Stage3ApartmentController implements StageController {
   private isBusy = false;
 
   private currentMood: CharacterMood = 'idle';
+  private currentPromptSpeech = '';
+  private feedbackTimerId: number | null = null;
   private unsubVoice: (() => void) | null = null;
 
   public mount(ctx: StageRuntimeContext): void {
@@ -70,6 +73,7 @@ export class Stage3ApartmentController implements StageController {
   }
 
   public unmount(): void {
+    this.clearFeedbackTimer();
     this.timers.clearAll();
     this.destroyDragManager();
     KeyboardDispatcher.clearStageHandler();
@@ -86,6 +90,7 @@ export class Stage3ApartmentController implements StageController {
    */
   private nextQuestion(): void {
     if (!this.ctx) return;
+    this.clearFeedbackTimer();
     this.timers.clearAll();
     this.destroyDragManager();
 
@@ -98,10 +103,10 @@ export class Stage3ApartmentController implements StageController {
     this.targetNumber = this.questionFactory.pickSmartNumber(this.ctx.difficultyId);
     this.tensTarget = Math.floor(this.targetNumber / 10);
     this.onesTarget = this.targetNumber % 10;
-    // 75% 概率先报个位再报十位，专门破除从左到右机械填空的惯性
+    // 75% 概率先报个位再报十位，专门破除从左到右机械抄数字的惯性
     this.onesFirst = randomFloat() < 0.75;
 
-    // 构造 4 张数字卡（必含真实十位与个位两张，再补充 2 个不重复的干扰数字）
+    // 构造 4 张数字卡（必含真实十位与个位两张，再补充 2 个不重复干扰数字）
     const digits: number[] = [this.tensTarget, this.onesTarget];
     while (digits.length < 4) {
       const candidate = randomInt(0, 9);
@@ -118,11 +123,11 @@ export class Stage3ApartmentController implements StageController {
 
     this.render();
 
-    const speech = this.onesFirst
+    this.currentPromptSpeech = this.onesFirst
       ? `请听题！个位房住着${this.onesTarget}，十位房住着${this.tensTarget}。把数字卡片拖进或点进对应房间吧！注意个位在右边哦！`
       : `请听题！十位房住着${this.tensTarget}，个位房住着${this.onesTarget}。把数字卡片送回对应的房间吧！`;
-    this.ctx.setReplaySpeech(speech);
-    VoiceEngine.speak(speech);
+    this.ctx.setReplaySpeech(this.currentPromptSpeech);
+    VoiceEngine.speak(this.currentPromptSpeech);
   }
 
   /**
@@ -137,7 +142,7 @@ export class Stage3ApartmentController implements StageController {
 
     this.ctx.mountEl.innerHTML = `
       <div class="stage-workspace">
-        <div class="guide-strip">
+        <div class="guide-strip is-clickable" id="s3GuideStrip" title="点我可以再听一遍题目">
           <div class="guide-character char-mood-idle" id="s3CharAvatar">
             ${animalSvg('bunny', 44, 'idle')}
           </div>
@@ -180,21 +185,25 @@ export class Stage3ApartmentController implements StageController {
           </div>
         </div>
 
-        <!-- 底部饼干质感数字卡片托盘 -->
         <div class="stage3-tray" id="s3CardTray" aria-label="数字卡片区"></div>
 
-        <!-- 悬浮纠错与成功反馈 -->
-        <div id="s3Feedback" class="stage-feedback-float" role="status"></div>
+        <div id="s3Feedback" class="stage-feedback-float" role="status" title="点击可立即关闭提示"></div>
       </div>
     `;
+
+    this.getEl('s3GuideStrip')?.addEventListener('click', () => {
+      AudioEngine.pop();
+      VoiceEngine.speak(this.currentPromptSpeech);
+    });
+
+    this.getEl('s3Feedback')?.addEventListener('click', () => {
+      this.hideFeedback();
+    });
 
     this.bindRoomClickTargets();
     this.rebuildCardTray();
   }
 
-  /**
-   * 绑定两个房间的点击投放交互（配合“先点卡片、再点房间”玩法）
-   */
   private bindRoomClickTargets(): void {
     (['s3DropTens', 's3DropOnes'] as const).forEach((id) => {
       const roomEl = this.getEl(id);
@@ -208,9 +217,6 @@ export class Stage3ApartmentController implements StageController {
     });
   }
 
-  /**
-   * 获取当前尚未入住的可投放房间列表（供 PointerDragManager 碰撞检测）
-   */
   private getActiveDropZones(): DragDropZone[] {
     const zones: DragDropZone[] = [];
     const tensEl = this.getEl('s3DropTens');
@@ -225,9 +231,6 @@ export class Stage3ApartmentController implements StageController {
     return zones;
   }
 
-  /**
-   * 重建卡片托盘并重新绑定统一指针拖拽引擎
-   */
   private rebuildCardTray(): void {
     if (!this.ctx) return;
     const tray = this.getEl('s3CardTray');
@@ -244,12 +247,14 @@ export class Stage3ApartmentController implements StageController {
       onTap: (item) => {
         if (this.isBusy || item.used) return;
         AudioEngine.pop();
+        this.hideFeedback();
         this.selectedCardId = this.selectedCardId === item.cardId ? null : item.cardId;
         this.syncCardSelectionUi();
         this.highlightAvailableRooms(this.selectedCardId !== null);
       },
       onDragStart: (item) => {
         AudioEngine.pop();
+        this.hideFeedback();
         this.selectedCardId = item.cardId;
         this.syncCardSelectionUi();
         this.highlightAvailableRooms(true);
@@ -301,7 +306,7 @@ export class Stage3ApartmentController implements StageController {
   }
 
   /**
-   * 尝试将指定卡片放入十位房或个位房；放错时执行“视觉因果演示纠错”
+   * 尝试将卡片放入指定房间；放错时演示糖果数量变化，并在超时后自动收起提示与复位
    */
   private attemptPlaceCard(cardId: string, roomType: 'tens' | 'ones'): void {
     if (!this.ctx || this.isBusy) return;
@@ -317,7 +322,6 @@ export class Stage3ApartmentController implements StageController {
     if (!roomEl || !slotEl || !visualEl) return;
 
     if (card.digit === expected) {
-      // 住进正确房间！
       card.used = true;
       this.selectedCardId = null;
       AudioEngine.pop();
@@ -348,7 +352,6 @@ export class Stage3ApartmentController implements StageController {
       this.rebuildCardTray();
       this.highlightAvailableRooms(false);
 
-      // 两间房全部入住完毕 -> 揭晓合体两位数门牌并奖励星星！
       if (this.placedTens !== null && this.placedOnes !== null) {
         this.isBusy = true;
         this.setCharacterMood('happy');
@@ -359,7 +362,8 @@ export class Stage3ApartmentController implements StageController {
 
         this.showFeedback(
           'ok',
-          `住对啦！左边 ${this.tensTarget}、右边 ${this.onesTarget}，合起来就是 ${this.targetNumber}！`
+          `住对啦！左边 ${this.tensTarget}、右边 ${this.onesTarget}，合起来就是 ${this.targetNumber}！`,
+          2100
         );
         VoiceEngine.speak(
           `太棒啦！十位是${this.tensTarget}，个位是${this.onesTarget}，合起来这个数是${this.targetNumber}！奖励一颗小星星！`
@@ -373,7 +377,7 @@ export class Stage3ApartmentController implements StageController {
       return;
     }
 
-    // 放错房间 -> 启动视觉因果演示自纠错！
+    // 放错房间 -> 视觉因果演示自纠错 + 自动定时消失提示
     this.isBusy = true;
     this.selectedCardId = null;
     this.setCharacterMood('think');
@@ -416,10 +420,9 @@ export class Stage3ApartmentController implements StageController {
           : `哎呀，右边个位房住的是${this.onesTarget}，不是${card.digit}哦，再试一次吧！`;
     }
 
-    this.showFeedback('hint', feedbackText);
+    this.showFeedback('hint', feedbackText, HINT_AUTO_HIDE_MS);
     VoiceEngine.speak(speechText);
 
-    // 演示 2.2 秒后温和复位，让孩子自己重新放到正确房间
     this.timers.setTimeout(() => {
       roomEl.classList.remove('is-shake');
       slotEl.textContent = '?';
@@ -441,16 +444,51 @@ export class Stage3ApartmentController implements StageController {
     door.innerHTML = `<span class="d-tens">${tStr}</span><span class="d-ones">${oStr}</span>`;
   }
 
-  private showFeedback(kind: 'ok' | 'hint', text: string): void {
+  /**
+   * 展示带自动超时消失与手动点击关闭能力的悬浮提示条
+   */
+  private showFeedback(kind: 'ok' | 'hint', text: string, autoHideMs = HINT_AUTO_HIDE_MS): void {
+    this.clearFeedbackTimer();
     const el = this.getEl('s3Feedback');
     if (!el) return;
+
     el.className = `stage-feedback-float show is-${kind}`;
-    el.textContent = text;
+    el.innerHTML = '';
+
+    const textSpan = document.createElement('span');
+    textSpan.textContent = text;
+    el.appendChild(textSpan);
+
+    if (kind === 'hint') {
+      const closeChip = document.createElement('span');
+      closeChip.className = 'feedback-close-chip';
+      closeChip.setAttribute('aria-hidden', 'true');
+      closeChip.textContent = '×';
+      el.appendChild(closeChip);
+    }
+
+    if (autoHideMs > 0) {
+      this.feedbackTimerId = this.timers.setTimeout(() => {
+        this.feedbackTimerId = null;
+        this.hideFeedback();
+      }, autoHideMs);
+    }
   }
 
   private hideFeedback(): void {
+    this.clearFeedbackTimer();
     const el = this.getEl('s3Feedback');
-    if (el) el.className = 'stage-feedback-float';
+    if (el) {
+      el.className = 'stage-feedback-float';
+      el.textContent = '';
+    }
+  }
+
+  private clearFeedbackTimer(): void {
+    if (this.feedbackTimerId !== null) {
+      this.timers.clearTimeout(this.feedbackTimerId);
+      this.feedbackTimerId = null;
+    }
   }
 
   private setCharacterMood(mood: CharacterMood): void {

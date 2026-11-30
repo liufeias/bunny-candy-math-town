@@ -1,12 +1,14 @@
 /**
  * =============================================================================
  * 家长安全门双层防误触验证组件（src/ui/parent-gate.ts）
- * 双重安全防线设计（专为一年级低龄儿童使用场景打造）：
+ * 双重安全防线设计：
  *   第一重防线：长按右上角家长锁图标满 1.5 秒（带 60fps 环形进度可视化反馈），
- *              彻底过滤孩子随手误点、狂点、路过划过等无意触碰。
+ *              彻底过滤一年级孩子随手误点、狂点、路过划过等无意触碰。
  *   第二重防线：长按完成后弹出一道简单表内乘法口算验证（如 3 × 7 = ?），
- *              一年级孩子尚未学习九九乘法表，成人一眼即可心算通过，既零门槛又安全。
- *   完整兼容电脑鼠标、实体键盘、平板与手机触控，且在 90° 虚拟横屏态下正常居中显示。
+ *              成人一眼即可心算通过，既零门槛又安全。
+ * 本次修复增强：
+ *   - 同步为口算验证弹窗的错误提示新增 3 秒自动消失定时清理机制，确保全应用任意
+ *     角落都不存在错误提示长期残留不消失的现象。
  * =============================================================================
  */
 
@@ -20,7 +22,9 @@ const HOLD_DURATION_MS = 1500;
 /** 环形进度条周长（对应 SVG r=17 -> 2 * π * 17 ≈ 106.814） */
 const RING_CIRCUMFERENCE = 106.8;
 
-/** 乘法口算验证题模型 */
+/** 口算验证错误提示自动清空延时（毫秒） */
+const GATE_ERROR_AUTO_HIDE_MS = 3000;
+
 interface MultiplicationChallenge {
   a: number;
   b: number;
@@ -29,9 +33,6 @@ interface MultiplicationChallenge {
 
 /**
  * 为 HUD 中的家长锁按钮绑定“长按 1.5 秒 + 环形进度动画”监听
- * @param btnEl 家长安全门按钮 DOM（内部需包含 .parent-hold-ring-fg 圆形路径）
- * @param onHoldComplete 满 1.5 秒后触发的回调（通常用于弹出乘法口算验证框）
- * @returns 解绑清理函数（HUD 重建时调用，防止事件残留）
  */
 export function bindParentHoldButton(btnEl: HTMLElement, onHoldComplete: () => void): () => void {
   const ringEl = btnEl.querySelector<SVGCircleElement>('.parent-hold-ring-fg');
@@ -73,7 +74,6 @@ export function bindParentHoldButton(btnEl: HTMLElement, onHoldComplete: () => v
     btnEl.classList.remove('is-holding');
     setRingProgress(0);
 
-    // 孩子或家长只是轻点了一下时，给出克制友好的操作提示
     if (showShortTip && wasIncomplete && elapsed > 40 && elapsed < HOLD_DURATION_MS) {
       showStageToast('家长安全门：请长按 1.5 秒进入', 1800);
     }
@@ -88,7 +88,6 @@ export function bindParentHoldButton(btnEl: HTMLElement, onHoldComplete: () => v
     const ratio = Math.min(1, elapsed / HOLD_DURATION_MS);
     setRingProgress(ratio);
 
-    // 每经过 500ms 播放一次极轻确认滴答音，提供清晰的触听觉进度感知
     const tickStage = Math.floor(elapsed / 500);
     if (tickStage > lastTickStage && tickStage <= 2) {
       lastTickStage = tickStage;
@@ -148,33 +147,25 @@ export function bindParentHoldButton(btnEl: HTMLElement, onHoldComplete: () => v
   };
 }
 
-/**
- * 生成一道适合成人瞬答、有效阻挡一年级幼儿的乘法口算题（避开 1× 与 2×）
- */
 function createMultiplicationChallenge(): MultiplicationChallenge {
   const a = randomInt(3, 9);
   const b = randomInt(4, 9);
-  return {
-    a,
-    b,
-    answer: a * b
-  };
+  return { a, b, answer: a * b };
 }
 
 /**
  * 打开家长安全门第二重防线：简单表内乘法口算验证弹窗
- * @param onVerified 口算验证通过后的回调函数（打开家长设置与学情诊断中心）
  */
 export function openParentChallengeModal(onVerified: () => void): void {
   const modalLayer = document.getElementById('modalLayer');
   if (!modalLayer) return;
 
-  // 先清理可能残留的旧弹窗与旧键盘独占处理器
   KeyboardDispatcher.clearModalHandler();
   modalLayer.innerHTML = '';
 
   let challenge = createMultiplicationChallenge();
   let inputBuffer = '';
+  let errorHideTimer: number | null = null;
 
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
@@ -182,9 +173,31 @@ export function openParentChallengeModal(onVerified: () => void): void {
   backdrop.setAttribute('aria-modal', 'true');
   backdrop.setAttribute('aria-label', '家长安全验证');
 
+  const clearErrorTimer = (): void => {
+    if (errorHideTimer !== null) {
+      window.clearTimeout(errorHideTimer);
+      errorHideTimer = null;
+    }
+  };
+
+  const setErrorText = (msg: string): void => {
+    clearErrorTimer();
+    const errEl = backdrop.querySelector('#pgError');
+    if (errEl) {
+      errEl.textContent = msg;
+    }
+    if (msg.length > 0) {
+      errorHideTimer = window.setTimeout(() => {
+        errorHideTimer = null;
+        const target = backdrop.querySelector('#pgError');
+        if (target) target.textContent = '';
+      }, GATE_ERROR_AUTO_HIDE_MS);
+    }
+  };
+
   const renderChallengeContent = (errorMessage = ''): void => {
     backdrop.innerHTML = `
-      <div class="modal-card" style="max-width: 460px;">
+      <div class="modal-card" style="max-width: 480px;">
         <div class="modal-head">
           <h2 class="modal-title">家长安全验证</h2>
           <button type="button" class="hud-icon-btn" id="pgCloseBtn">关闭</button>
@@ -196,8 +209,8 @@ export function openParentChallengeModal(onVerified: () => void): void {
               <span>${challenge.a} × ${challenge.b} =</span>
               <span class="parent-gate-display" id="pgDisplay">${inputBuffer || '?'}</span>
             </div>
-            <div class="parent-gate-error" id="pgError">${errorMessage}</div>
-            <div class="kid-numpad" id="pgNumpad" style="max-width: 390px;">
+            <div class="parent-gate-error" id="pgError"></div>
+            <div class="kid-numpad" id="pgNumpad" style="max-width: 420px;">
               ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
                 .map((d) => `<button type="button" class="numpad-key" data-digit="${d}">${d}</button>`)
                 .join('')}
@@ -209,11 +222,9 @@ export function openParentChallengeModal(onVerified: () => void): void {
       </div>
     `;
 
-    const closeBtn = backdrop.querySelector('#pgCloseBtn');
-    closeBtn?.addEventListener('click', closeSelf);
+    backdrop.querySelector('#pgCloseBtn')?.addEventListener('click', closeSelf);
 
-    const numpad = backdrop.querySelector('#pgNumpad');
-    numpad?.addEventListener('click', (e) => {
+    backdrop.querySelector('#pgNumpad')?.addEventListener('click', (e) => {
       const target = e.target instanceof Element ? e.target.closest('button') : null;
       if (!target) return;
       const digit = target.getAttribute('data-digit');
@@ -226,6 +237,10 @@ export function openParentChallengeModal(onVerified: () => void): void {
         verifyAnswer();
       }
     });
+
+    if (errorMessage) {
+      setErrorText(errorMessage);
+    }
   };
 
   const refreshDisplay = (): void => {
@@ -233,9 +248,8 @@ export function openParentChallengeModal(onVerified: () => void): void {
     if (displayEl) {
       displayEl.textContent = inputBuffer || '?';
     }
-    const errEl = backdrop.querySelector('#pgError');
-    if (errEl && inputBuffer.length > 0) {
-      errEl.textContent = '';
+    if (inputBuffer.length > 0) {
+      setErrorText('');
     }
   };
 
@@ -256,6 +270,7 @@ export function openParentChallengeModal(onVerified: () => void): void {
   };
 
   const closeSelf = (): void => {
+    clearErrorTimer();
     KeyboardDispatcher.clearModalHandler();
     if (backdrop.parentNode) {
       backdrop.parentNode.removeChild(backdrop);
@@ -265,8 +280,7 @@ export function openParentChallengeModal(onVerified: () => void): void {
   const verifyAnswer = (): void => {
     if (inputBuffer.length === 0) {
       AudioEngine.gentleHint();
-      const errEl = backdrop.querySelector('#pgError');
-      if (errEl) errEl.textContent = '请先输入计算结果哦';
+      setErrorText('请先输入计算结果哦');
       return;
     }
 
@@ -277,7 +291,6 @@ export function openParentChallengeModal(onVerified: () => void): void {
       return;
     }
 
-    // 回答错误时立即更换新题，防止试错穷举
     AudioEngine.gentleHint();
     challenge = createMultiplicationChallenge();
     inputBuffer = '';
@@ -290,7 +303,6 @@ export function openParentChallengeModal(onVerified: () => void): void {
     }
   });
 
-  // 注册模态独占键盘监听，确保电脑端家长可以直接用实体键盘盲打答案并回车
   KeyboardDispatcher.setModalHandler((action) => {
     if (action.type === 'digit') {
       appendDigit(action.digit);
