@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <!-- viewport-fit=cover 全面适配全面屏/刘海屏手机；禁止手势误缩放保障儿童触控精准度 -->
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+
+  <title>小兔甜甜糖果屋 · 一年级数学魔法游乐场</title>
+  <meta
+    name="description"
+    content="专为小学一年级儿童打造的高质感数学益智互动游戏平台，支持电脑、平板与手机横竖屏自适应学习。"
+  />
+
+  <!-- PWA 全屏原生 App 级体验元数据（支持手机浏览器一键“添加到主屏幕”） -->
+  <meta name="theme-color" content="#fff1f5" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="糖果数学屋" />
+  <meta name="format-detection" content="telephone=no, email=no, address=no" />
+
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+
+  <!-- 内联极轻量首屏过渡样式：在 JS 模块完成加载前即刻呈现温柔糖果屋启动画面，彻底消除白屏闪烁 -->
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: linear-gradient(155deg, #fff1f5 0%, #fffdf8 50%, #eef6ff 100%);
+      font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    }
+
+    #bootSplash {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: linear-gradient(155deg, #fff1f5 0%, #fffdf8 50%, #eef6ff 100%);
+      transition: opacity 0.3s ease, visibility 0.3s ease;
+    }
+
+    #bootSplash.is-hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .boot-badge {
+      width: 82px;
+      height: 82px;
+      border-radius: 26px;
+      background: #ffffff;
+      border: 3px solid #fbcfe8;
+      box-shadow: 0 12px 28px rgba(236, 72, 153, 0.16);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 42px;
+      animation: bootHop 1.1s ease-in-out infinite;
+    }
+
+    .boot-text {
+      font-size: 16px;
+      font-weight: 800;
+      color: #9d174d;
+      letter-spacing: 0.6px;
+    }
+
+    @keyframes bootHop {
+      0%, 100% { transform: translateY(0) scale(1); }
+      50% { transform: translateY(-8px) scale(1.04); }
+    }
+  </style>
+</head>
+<body>
+  <!-- 首屏启动加载动画（应用挂载完毕后平滑淡出并移除） -->
+  <div id="bootSplash" role="status" aria-label="正在打开小兔甜甜糖果屋">
+    <div class="boot-badge" aria-hidden="true">🐰</div>
+    <div class="boot-text">正在打开小兔甜甜糖果屋...</div>
+  </div>
+
+  <!--
+    ===========================================================================
+    全屏一屏零滚动自适应视口框架（ViewportEngine 托管根节点）
+    架构说明：
+      1. #appViewportBackdrop 铺满物理屏幕并绘制温柔天空、飘动云朵与阳光背景。
+      2. #gameStageFrame 是受 ViewportEngine 精确缩放与旋转的统一游戏舞台：
+         - 电脑/平板横屏：居中锁定 16:10 黄金绘本比例舞台
+         - 手机默认横屏：物理横握时满屏展开；竖握时自动执行 90° 虚拟横屏投影
+         - 手机手动切竖屏：解除旋转，切换为 100dvw × 100dvh 竖屏零滚动专属舞台
+      3. 所有弹窗（modalLayer）、礼花画布（confettiCanvas）、飞行礼盒层（flyerLayer）
+         与轻提示（toastLayer）全部嵌套在 #gameStageFrame 内部，确保即使手机处于
+         虚拟 90° 横屏态，弹窗、家长安全门与粒子特效也全部自然保持正向！
+    ===========================================================================
+  -->
+  <div id="appViewportBackdrop" class="viewport-backdrop">
+    <!-- 背景氛围装饰层（纯 CSS GPU 合成动画，零交互阻挡） -->
+    <div class="sky-decor" aria-hidden="true">
+      <span class="sky-sun"></span>
+      <span class="sky-cloud cloud-1"></span>
+      <span class="sky-cloud cloud-2"></span>
+      <span class="sky-cloud cloud-3"></span>
+    </div>
+
+    <!-- 统一受控游戏主舞台 -->
+    <div id="gameStageFrame" class="game-stage-frame" data-layout="landscape">
+      <!-- 顶部悬浮极简 HUD 栏（进入关卡后显示，大厅模式下显示大厅专属顶栏） -->
+      <header id="hudLayer" class="hud-layer"></header>
+
+      <!-- 核心场景渲染容器（糖果小镇大厅 或 当前已激活的学科关卡舞台） -->
+      <main id="sceneLayer" class="scene-layer" aria-live="polite"></main>
+
+      <!-- 飞行道具与拖拽跟随图层（礼盒飞行动画、指针拖拽幽灵卡片均渲染在此层） -->
+      <div id="flyerLayer" class="flyer-layer" aria-hidden="true"></div>
+
+      <!-- 全舞台礼花庆祝粒子画布 -->
+      <canvas id="confettiCanvas" class="confetti-canvas" aria-hidden="true"></canvas>
+
+      <!-- 统一弹窗挂载层（贴纸册、家长安全门验证、家长设置与学情报告、每轮结算礼盒） -->
+      <div id="modalLayer" class="modal-layer"></div>
+
+      <!-- 舞台内悬浮温柔轻提示层 -->
+      <div id="toastLayer" class="toast-layer" aria-live="polite"></div>
+    </div>
+  </div>
+
+  <!-- 应用程序唯一 ES 模块启动入口 -->
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
+

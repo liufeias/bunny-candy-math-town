@@ -1,0 +1,22 @@
+{
+  "name": "小兔甜甜糖果屋 · 一年级数学魔法游乐场",
+  "short_name": "糖果数学屋",
+  "description": "专为小学一年级儿童打造的绘本级数学益智互动学习平台，支持十位与个位启蒙及多学科插件扩展。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#fff1f5",
+  "theme_color": "#fff1f5",
+  "lang": "zh-CN",
+  "categories": ["education", "kids", "games"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
+

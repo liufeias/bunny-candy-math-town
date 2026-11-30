@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffe4ee" />
+      <stop offset="55%" stop-color="#fff7ed" />
+      <stop offset="100%" stop-color="#e0f2fe" />
+    </linearGradient>
+    <linearGradient id="roofPink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f472b6" />
+      <stop offset="100%" stop-color="#ec4899" />
+    </linearGradient>
+    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#db2777" flood-opacity="0.18" />
+    </filter>
+  </defs>
+
+  
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bgGrad)" stroke="#fbcfe8" stroke-width="6" />
+
+  
+  <g filter="url(#softShadow)">
+    <path d="M36 74 C36 52, 52 40, 74 40 L182 40 C204 40, 220 52, 220 74 L220 88 L36 88 Z" fill="url(#roofPink)" />
+    <rect x="64" y="40" width="24" height="48" fill="#ffffff" opacity="0.88" />
+    <rect x="116" y="40" width="24" height="48" fill="#ffffff" opacity="0.88" />
+    <rect x="168" y="40" width="24" height="48" fill="#ffffff" opacity="0.88" />
+    
+    <circle cx="50" cy="88" r="14" fill="#ec4899" />
+    <circle cx="76" cy="88" r="14" fill="#ffffff" />
+    <circle cx="102" cy="88" r="14" fill="#ec4899" />
+    <circle cx="128" cy="88" r="14" fill="#ffffff" />
+    <circle cx="154" cy="88" r="14" fill="#ec4899" />
+    <circle cx="180" cy="88" r="14" fill="#ffffff" />
+    <circle cx="206" cy="88" r="14" fill="#ec4899" />
+  </g>
+
+  
+  <g transform="translate(0, 14)">
+    
+    <ellipse cx="98" cy="108" rx="18" ry="42" transform="rotate(-12 98 108)" fill="#ffffff" stroke="#f472b6" stroke-width="6" />
+    <ellipse cx="98" cy="110" rx="8.5" ry="25" transform="rotate(-12 98 110)" fill="#fbcfe8" />
+    <ellipse cx="158" cy="108" rx="18" ry="42" transform="rotate(12 158 108)" fill="#ffffff" stroke="#f472b6" stroke-width="6" />
+    <ellipse cx="158" cy="110" rx="8.5" ry="25" transform="rotate(12 158 110)" fill="#fbcfe8" />
+
+    
+    <path d="M128 122 C110 108, 96 112, 102 126 C106 134, 120 130, 128 126 Z" fill="#fb923c" />
+    <path d="M128 122 C146 108, 160 112, 154 126 C150 134, 136 130, 128 126 Z" fill="#fb923c" />
+    <circle cx="128" cy="124" r="7" fill="#ea580c" />
+
+    
+    <circle cx="128" cy="164" r="52" fill="#ffffff" stroke="#f472b6" stroke-width="6" />
+    
+    <circle cx="107" cy="158" r="7.5" fill="#1e293b" />
+    <circle cx="149" cy="158" r="7.5" fill="#1e293b" />
+    <circle cx="110" cy="155" r="2.6" fill="#ffffff" />
+    <circle cx="152" cy="155" r="2.6" fill="#ffffff" />
+    
+    <ellipse cx="92" cy="172" rx="9" ry="6" fill="#fbcfe8" />
+    <ellipse cx="164" cy="172" rx="9" ry="6" fill="#fbcfe8" />
+    
+    <ellipse cx="128" cy="170" rx="7" ry="5" fill="#f472b6" />
+    <path d="M116 180 Q128 191 140 180" fill="none" stroke="#db2777" stroke-width="5" stroke-linecap="round" />
+  </g>
+
+  
+  <circle cx="48" cy="204" r="14" fill="#fb923c" stroke="#ea580c" stroke-width="4" />
+  <text x="48" y="210" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-size="14" font-weight="900">10</text>
+
+  <circle cx="208" cy="204" r="14" fill="#38bdf8" stroke="#0284c7" stroke-width="4" />
+  <text x="208" y="210" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-size="15" font-weight="900">1</text>
+</svg>

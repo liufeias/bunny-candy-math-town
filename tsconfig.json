@@ -1,0 +1,47 @@
+{
+  // =========================================================================
+  // TypeScript 严格企业级编译配置
+  // 目标：在构建阶段彻底消灭空引用、隐式 any、未处理分支与死代码，保障线上零崩溃。
+  // =========================================================================
+  "compilerOptions": {
+    // 编译目标设为 ES2020，兼顾现代桌面与移动浏览器原生性能（Android/iOS/主流桌面）
+    "target": "ES2020",
+    // 使用标准 ES 模块规范，配合 Vite 实现精准 Tree-Shaking
+    "module": "ESNext",
+    // 启用浏览器 DOM 与集合迭代器标准类型库
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    // 采用 Vite 推荐的 bundler 模块解析策略
+    "moduleResolution": "bundler",
+    // 允许直接导入 JSON 配置文件
+    "resolveJsonModule": true,
+    // 强制每个文件可独立转译，确保 esbuild / Vite 极速打包兼容性
+    "isolatedModules": true,
+    // 仅执行类型检查，实际代码生成交由 Vite 负责
+    "noEmit": true,
+    // 强制使用标准类字段语义
+    "useDefineForClassFields": true,
+    // 跳过第三方 .d.ts 重复校验以加快 CI 构建速度
+    "skipLibCheck": true,
+
+    // ======================== 企业级严格静态检查门禁 ========================
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "forceConsistentCasingInFileNames": true,
+
+    // ======================== 工程路径别名映射 ========================
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    }
+  },
+  "include": ["src/**/*.ts", "vite.config.ts"],
+  "exclude": ["node_modules", "dist"]
+}
+

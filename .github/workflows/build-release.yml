@@ -1,0 +1,359 @@
+# =============================================================================
+# GitHub Actions 企业级一键构建、质量门禁与服务端部署包自动发布工作流
+# 本次修复与企业级增强：
+#   1. 根治 actions/setup-node@v4 在仓库未提交 package-lock.json 时的致命报错：
+#      前置动态检测锁文件存在状态；存在锁文件时启用 setup-node 原生 npm 缓存，
+#      缺失锁文件时安全关闭原生锁文件缓存，并自动切换至基于 package.json 指纹的
+#      actions/cache@v4 降级缓存，兼顾 100% 零报错与高速构建。
+#   2. 严格执行 SemVer 2.0.0（语义化版本规范）企业级版本校验门禁：
+#      校验 package.json 版本号合法性；Tag 发布时强制校验 Git 标签与 package.json
+#      版本号完全一致，彻底杜绝版本号混乱或误打标签发布。
+#   3. 消除旧版 Shell Here-Document 缩进隐患：使用 Node.js 原生脚本生成部署说明与
+#      构建元数据清单，并通过环境变量安全传参，防范 Shell 注入与转义错误。
+#   4. 幂等化 GitHub Release 发布：支持重跑同一 Tag 工作流时自动覆盖更新附件。
+# =============================================================================
+name: 构建并发布服务端部署包
+
+on:
+  # 推送至主分支时自动执行质量门禁、构建与部署包归档
+  push:
+    branches:
+      - main
+      - master
+    # 推送符合 SemVer 规范的版本标签（例如 v2.0.1）时自动创建/更新正式版 Release
+    tags:
+      - 'v*'
+
+  # 支持在 GitHub 仓库 -> Actions 页面一键手动点击“Run workflow”触发构建
+  workflow_dispatch:
+    inputs:
+      prerelease_id:
+        description: '可选 SemVer 预发布标识（仅允许字母/数字/点/连字符，如 rc.1 或 beta.2；留空则按标准规则生成）'
+        required: false
+        default: ''
+        type: string
+
+# 最小权限原则：仅在 Tag 触发自动发布 Release 时写入仓库 contents
+permissions:
+  contents: write
+
+# 同分支连续提交时自动取消旧的排队构建，Tag 正式发布任务不取消
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build_and_package:
+    name: 版本合规校验 · 严格类型检查 · 生产构建 · 打包部署文件
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # -----------------------------------------------------------------------
+      # 步骤 1：检出仓库完整源代码
+      # -----------------------------------------------------------------------
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      # -----------------------------------------------------------------------
+      # 步骤 2：前置检测依赖锁文件状态（彻底解决 setup-node 缺锁文件报错的核心防线）
+      # 说明：
+      #   actions/setup-node@v4 在指定 cache: 'npm' 时会强制校验 package-lock.json
+      #   或 npm-shrinkwrap.json 是否存在，缺失会直接抛错中止流水线。
+      #   通过本步骤动态输出 cache_mode，实现“有锁文件用原生缓存、无锁文件平滑降级”。
+      # -----------------------------------------------------------------------
+      - name: 检测 npm 依赖锁文件状态
+        id: detect_lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "package-lock.json" ] || [ -f "npm-shrinkwrap.json" ]; then
+            echo "检测到 npm 依赖锁文件，将启用 setup-node 原生缓存与 npm ci 严格安装。"
+            echo "has_lockfile=true" >> "$GITHUB_OUTPUT"
+            echo "cache_mode=npm" >> "$GITHUB_OUTPUT"
+          else
+            echo "未检测到 package-lock.json / npm-shrinkwrap.json，跳过 setup-node 锁文件缓存并启用降级缓存。"
+            echo "has_lockfile=false" >> "$GITHUB_OUTPUT"
+            echo "cache_mode=" >> "$GITHUB_OUTPUT"
+          fi
+
+      # -----------------------------------------------------------------------
+      # 步骤 3：配置 Node.js 22 LTS 运行环境
+      # 当 cache_mode 为空字符串时，setup-node 自动跳过锁文件查找，绝不再抛错。
+      # -----------------------------------------------------------------------
+      - name: 配置 Node.js 22 环境
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: ${{ steps.detect_lockfile.outputs.cache_mode }}
+
+      # -----------------------------------------------------------------------
+      # 步骤 4：无锁文件场景下的高性能降级缓存（按 package.json 内容哈希缓存 ~/.npm）
+      # 即使仓库暂未提交 package-lock.json，二次构建依旧享受毫秒级离线缓存命中。
+      # -----------------------------------------------------------------------
+      - name: 启用无锁文件场景下的 npm 降级缓存
+        if: steps.detect_lockfile.outputs.has_lockfile == 'false'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-fallback-${{ runner.os }}-node22-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-fallback-${{ runner.os }}-node22-
+
+      # -----------------------------------------------------------------------
+      # 步骤 5：企业级 SemVer 2.0.0 版本规范校验与构建版本号标准化生成
+      # 规则：
+      #   1. package.json 中的 version 必须严格符合 SemVer 2.0.0（MAJOR.MINOR.PATCH）。
+      #   2. Tag 发布（refs/tags/vX.Y.Z）时，标签版本必须与 package.json 完全一致。
+      #   3. 手动构建若填写 prerelease_id，必须符合 SemVer 预发布段字符规范。
+      #   4. 普通主分支提交自动生成可追溯构建版本：vX.Y.Z-ci.<UTC时间>.<7位SHA>。
+      # -----------------------------------------------------------------------
+      - name: 执行 SemVer 2.0.0 版本规范校验
+        id: version_meta
+        env:
+          GITHUB_REF_VALUE: ${{ github.ref }}
+          GITHUB_SHA_VALUE: ${{ github.sha }}
+          INPUT_PRERELEASE_ID: ${{ github.event.inputs.prerelease_id }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const version = String(pkg.version || "").trim();
+            const semverRegex = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+            if (!semverRegex.test(version)) {
+              console.error(`版本门禁失败：package.json 中的 version="${version}" 不符合 SemVer 2.0.0 规范（应为 MAJOR.MINOR.PATCH）。`);
+              process.exit(1);
+            }
+
+            const ref = process.env.GITHUB_REF_VALUE || "";
+            const fullSha = process.env.GITHUB_SHA_VALUE || "unknown";
+            const shortSha = fullSha.slice(0, 7);
+            const now = new Date();
+            const pad = (n) => String(n).padStart(2, "0");
+            const buildUtc =
+              `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-` +
+              `${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
+
+            const prereleaseInput = String(process.env.INPUT_PRERELEASE_ID || "").trim();
+            let releaseVersion = "";
+            let isTagRelease = false;
+
+            if (ref.startsWith("refs/tags/")) {
+              isTagRelease = true;
+              const tagName = ref.slice("refs/tags/".length);
+              if (!tagName.startsWith("v")) {
+                console.error(`版本门禁失败：发布标签 "${tagName}" 必须以小写字母 v 开头（例如 v${version}）。`);
+                process.exit(1);
+              }
+              const tagVer = tagName.slice(1);
+              if (!semverRegex.test(tagVer)) {
+                console.error(`版本门禁失败：发布标签 "${tagName}" 不符合 SemVer 2.0.0 规范。`);
+                process.exit(1);
+              }
+              if (tagVer !== version) {
+                console.error(`版本门禁失败：Git 标签版本 (${tagVer}) 与 package.json 版本 (${version}) 不一致，请同步后再打标签。`);
+                process.exit(1);
+              }
+              releaseVersion = `v${version}`;
+            } else if (prereleaseInput.length > 0) {
+              const preRegex = /^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/;
+              if (!preRegex.test(prereleaseInput)) {
+                console.error(`版本门禁失败：自定义预发布标识 "${prereleaseInput}" 非法，仅允许字母、数字、点号与连字符。`);
+                process.exit(1);
+              }
+              releaseVersion = `v${version}-${prereleaseInput}`;
+            } else {
+              releaseVersion = `v${version}-ci.${buildUtc}.${shortSha}`;
+            }
+
+            const archiveBase = `bunny-candy-math-town-${releaseVersion}`;
+            const outFile = process.env.GITHUB_OUTPUT;
+            const lines = [
+              `pkg_version=${version}`,
+              `release_version=${releaseVersion}`,
+              `archive_base=${archiveBase}`,
+              `build_utc=${buildUtc}`,
+              `short_sha=${shortSha}`,
+              `is_tag_release=${isTagRelease}`
+            ];
+            fs.appendFileSync(outFile, lines.join("\n") + "\n", "utf8");
+            console.log(`版本校验通过：package.json=${version}，本次产物版本=${releaseVersion}`);
+          '
+
+      # -----------------------------------------------------------------------
+      # 步骤 6：高容错依赖安装（有锁文件严格 npm ci；无锁文件使用缓存优先 npm install）
+      # -----------------------------------------------------------------------
+      - name: 安装项目依赖
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.detect_lockfile.outputs.has_lockfile }}" = "true" ]; then
+            echo "执行严格锁定依赖安装 (npm ci)..."
+            npm ci --no-audit --no-fund
+          else
+            echo "执行标准依赖安装 (npm install --prefer-offline)..."
+            npm install --no-audit --no-fund --prefer-offline
+          fi
+
+      # -----------------------------------------------------------------------
+      # 步骤 7：执行企业级 TypeScript 全量严格静态类型检查门禁
+      # -----------------------------------------------------------------------
+      - name: 执行 TypeScript 严格类型检查
+        run: npm run typecheck
+
+      # -----------------------------------------------------------------------
+      # 步骤 8：执行 Vite 生产环境优化打包
+      # -----------------------------------------------------------------------
+      - name: 执行 Vite 生产构建
+        env:
+          NODE_ENV: production
+        run: npm run build
+
+      # -----------------------------------------------------------------------
+      # 步骤 9：静态资源最高级别 Gzip 预压缩（.gz）
+      # 配合 deploy/nginx.conf 中的 gzip_static on 实现服务端零 CPU 实时压缩损耗。
+      # -----------------------------------------------------------------------
+      - name: 静态资源 Gzip 预压缩优化
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "开始对 dist 目录内的文本与矢量资源生成 .gz 预压缩副本..."
+          find dist -type f \( \
+            -name "*.html" -o \
+            -name "*.js" -o \
+            -name "*.css" -o \
+            -name "*.svg" -o \
+            -name "*.json" -o \
+            -name "*.webmanifest" \
+          \) -size +1024c -exec gzip -9 -k -f {} +
+          echo "预压缩完成，统计构建产物总大小："
+          du -sh dist
+
+      # -----------------------------------------------------------------------
+      # 步骤 10：组装标准化服务端部署包（同时产出 .zip、.tar.gz 与 SHA256 校验清单）
+      # 采用 Node.js 生成中文部署说明与 build-manifest.json，彻底避免 YAML 缩进导致
+      # Shell Here-Document 定界符失效的隐蔽缺陷。
+      # -----------------------------------------------------------------------
+      - name: 组装并打包服务端可部署压缩包
+        env:
+          PKG_VERSION: ${{ steps.version_meta.outputs.pkg_version }}
+          RELEASE_VERSION: ${{ steps.version_meta.outputs.release_version }}
+          ARCHIVE_BASE: ${{ steps.version_meta.outputs.archive_base }}
+          BUILD_UTC: ${{ steps.version_meta.outputs.build_utc }}
+          FULL_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BUNDLE_DIR="release-bundle"
+          OUT_DIR="release-output"
+          rm -rf "$BUNDLE_DIR" "$OUT_DIR"
+          mkdir -p "$BUNDLE_DIR/www" "$OUT_DIR"
+
+          # 1. 复制完整生产静态站点产物至部署包 www 目录
+          cp -r dist/* "$BUNDLE_DIR/www/"
+
+          # 2. 随包附带生产级 Nginx 部署配置模板
+          if [ -f "deploy/nginx.conf" ]; then
+            cp deploy/nginx.conf "$BUNDLE_DIR/nginx.conf"
+          fi
+
+          # 3. 通过 Node.js 安全写入中文部署文档与标准化构建元数据清单
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const bundleDir = "release-bundle";
+
+            const manifest = {
+              name: "bunny-candy-math-town",
+              semver: process.env.PKG_VERSION,
+              releaseVersion: process.env.RELEASE_VERSION,
+              archiveBase: process.env.ARCHIVE_BASE,
+              buildTimeUtc: process.env.BUILD_UTC,
+              commitSha: process.env.FULL_SHA
+            };
+            fs.writeFileSync(
+              path.join(bundleDir, "build-manifest.json"),
+              JSON.stringify(manifest, null, 2) + "\n",
+              "utf8"
+            );
+
+            const readmeLines = [
+              "================================================================",
+              "小兔甜甜糖果屋（一年级数学互动益智游戏）服务端部署包",
+              `语义化版本号：${process.env.PKG_VERSION}`,
+              `本次构建标识：${process.env.RELEASE_VERSION}`,
+              `构建时间(UTC)：${process.env.BUILD_UTC}`,
+              `代码提交哈希：${process.env.FULL_SHA}`,
+              "================================================================",
+              "",
+              "【一、快速部署步骤（以 Linux + Nginx 为例）】",
+              "1. 将本压缩包中的 www 目录内全部文件上传至服务器静态目录，例如：",
+              "   /var/www/bunny-candy-math/",
+              "2. 参考随包附带的 nginx.conf 配置文件，修改 server_name（你的域名或公网IP）",
+              "   与 root 路径后放入 Nginx 配置目录（如 /etc/nginx/conf.d/candy-math.conf）。",
+              "3. 执行配置校验与平滑重载：",
+              "   nginx -t && nginx -s reload",
+              "4. 在电脑、平板或手机浏览器打开网址即可直接游玩与学习。",
+              "   （手机浏览器点击“添加到主屏幕”即可全屏无地址栏运行，体验接近原生 App）",
+              "",
+              "【二、任意子路径部署说明】",
+              "本程序采用相对路径构建，也可直接将 www 目录内容放入现有网站的子目录下",
+              "（例如 https://你的域名/math/），无需重新编译即可正常运行。"
+            ];
+            fs.writeFileSync(
+              path.join(bundleDir, "部署说明.txt"),
+              readmeLines.join("\n") + "\n",
+              "utf8"
+            );
+          '
+
+          # 4. 生成标准 .zip（适配 Windows 与宝塔等面板）和 .tar.gz（适配 Linux 命令行）
+          (cd "$BUNDLE_DIR" && zip -r -9 "../$OUT_DIR/${ARCHIVE_BASE}.zip" .)
+          tar -czf "$OUT_DIR/${ARCHIVE_BASE}.tar.gz" -C "$BUNDLE_DIR" .
+
+          # 5. 生成 SHA256 完整性校验清单
+          (cd "$OUT_DIR" && sha256sum "${ARCHIVE_BASE}.zip" "${ARCHIVE_BASE}.tar.gz" > "${ARCHIVE_BASE}-SHA256SUMS.txt")
+
+          ls -lh "$OUT_DIR"
+
+      # -----------------------------------------------------------------------
+      # 步骤 11：上传 GitHub Actions 构建产物（每次运行均可在网页端一键下载）
+      # -----------------------------------------------------------------------
+      - name: 上传可下载的服务端部署压缩包（Artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version_meta.outputs.archive_base }}
+          path: release-output/*
+          retention-days: 30
+          if-no-files-found: error
+
+      # -----------------------------------------------------------------------
+      # 步骤 12：幂等发布正式版 GitHub Release（仅 v* 语义化标签触发）
+      # 若该 Tag 已存在 Release（如重试流水线），则自动覆盖上传最新构建产物，防止重复创建失败。
+      # -----------------------------------------------------------------------
+      - name: 幂等发布正式版 GitHub Release（仅 Tag 触发）
+        if: steps.version_meta.outputs.is_tag_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          ARCHIVE_BASE: ${{ steps.version_meta.outputs.archive_base }}
+          PKG_VERSION: ${{ steps.version_meta.outputs.pkg_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="release-output/${ARCHIVE_BASE}.zip"
+          TGZ_FILE="release-output/${ARCHIVE_BASE}.tar.gz"
+          SUM_FILE="release-output/${ARCHIVE_BASE}-SHA256SUMS.txt"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "检测到 Release ${TAG_NAME} 已存在，执行幂等覆盖上传最新部署包..."
+            gh release upload "$TAG_NAME" "$ZIP_FILE" "$TGZ_FILE" "$SUM_FILE" --clobber
+          else
+            echo "创建全新正式版 Release ${TAG_NAME}..."
+            gh release create "$TAG_NAME" "$ZIP_FILE" "$TGZ_FILE" "$SUM_FILE" \
+              --title "小兔甜甜糖果屋 ${TAG_NAME}（SemVer ${PKG_VERSION}）" \
+              --notes "自动通过 SemVer 校验与 TypeScript 严格检查构建生成的零依赖静态服务端部署包。下载任意压缩包（.zip 或 .tar.gz）解压至 Nginx / Caddy / 对象存储静态目录即可通过网址访问游玩。"
+          fi
+
