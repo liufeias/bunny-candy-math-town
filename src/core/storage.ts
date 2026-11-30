@@ -5,6 +5,10 @@
  *   1. 对 localStorage 读写执行全方位异常保护，兼容浏览器隐私模式与存储配额溢出。
  *   2. 对读取出的历史存档执行严格 Schema 清洗与字段归一化，防止版本升级导致崩溃。
  *   3. 支持多学科独立难度档位与能力维度统计（按 `${moduleId}:${skillKey}` 隔离存储）。
+ * 本次扩展（v2.2.0）：
+ *   - 导出全局统一的语音语速范围常量 VOICE_RATE_CONFIG 与常用档位预设 VOICE_RATE_PRESETS；
+ *   - 持久化并严格校验 `voiceRate` 参数（合法区间 0.60 ~ 1.50，精度保留两位小数），
+ *     兼容旧版无该字段的历史存档并自动平滑回退至 0.95x 柔和标准语速。
  * =============================================================================
  */
 
@@ -15,8 +19,25 @@ import type {
   SkillStatRecord,
   StickerItem
 } from './types';
+import { clamp } from './utils';
 
 export const STORAGE_KEY = 'bunny_candy_math_town_v2';
+
+/** 全局统一的语音语速安全物理边界与默认配置（全端单一事实来源） */
+export const VOICE_RATE_CONFIG = Object.freeze({
+  min: 0.6,
+  max: 1.5,
+  defaultRate: 0.95,
+  step: 0.05
+});
+
+/** 家长中心常用语速快捷档位预设（兼顾听障/低龄慢速启蒙与熟练孩童提速需求） */
+export const VOICE_RATE_PRESETS: ReadonlyArray<{ label: string; rate: number }> = Object.freeze([
+  { label: '慢速', rate: 0.75 },
+  { label: '标准', rate: 0.95 },
+  { label: '稍快', rate: 1.15 },
+  { label: '快速', rate: 1.35 }
+]);
 
 /** 小动物顾客图鉴（供互动教学关卡随机出场陪伴） */
 export const CUSTOMER_CATALOG: readonly CustomerProfile[] = Object.freeze([
@@ -44,6 +65,17 @@ export const STICKER_CATALOG: readonly StickerItem[] = Object.freeze([
 
 const VALID_ORIENTATIONS = new Set<OrientationPreference>(['auto', 'landscape', 'portrait']);
 
+/**
+ * 归一化并校验语速数值：防范 null / 空串 / NaN / 越界值污染存档
+ */
+export function normalizeVoiceRate(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return VOICE_RATE_CONFIG.defaultRate;
+  }
+  const bounded = clamp(raw, VOICE_RATE_CONFIG.min, VOICE_RATE_CONFIG.max, VOICE_RATE_CONFIG.defaultRate);
+  return Math.round(bounded * 100) / 100;
+}
+
 class StorageEngineImpl {
   private state: SaveDataSchema = this.createDefaultState();
 
@@ -55,6 +87,7 @@ class StorageEngineImpl {
       version: 2,
       stars: 0,
       voiceEnabled: true,
+      voiceRate: VOICE_RATE_CONFIG.defaultRate,
       sfxEnabled: true,
       orientationPref: 'auto',
       activeSubjectId: 'place-value',
@@ -67,7 +100,7 @@ class StorageEngineImpl {
   }
 
   /**
-   * 从本地存储加载并执行严格 Schema 清洗
+   * 从本地存储加载并执行严格 Schema 清洗（向后兼容旧版无 voiceRate 字段的存档）
    */
   public load(): SaveDataSchema {
     let rawParsed: unknown = null;
@@ -83,9 +116,10 @@ class StorageEngineImpl {
     const def = this.createDefaultState();
     const src = rawParsed && typeof rawParsed === 'object' ? (rawParsed as Record<string, unknown>) : {};
 
-    // 1. 清洗数值与开关字段
+    // 1. 清洗基础数值与开关字段
     const stars = Number.isFinite(Number(src.stars)) ? Math.max(0, Math.floor(Number(src.stars))) : 0;
     const voiceEnabled = typeof src.voiceEnabled === 'boolean' ? src.voiceEnabled : def.voiceEnabled;
+    const voiceRate = normalizeVoiceRate(src.voiceRate);
     const sfxEnabled = typeof src.sfxEnabled === 'boolean' ? src.sfxEnabled : def.sfxEnabled;
     const orientationPref: OrientationPreference =
       typeof src.orientationPref === 'string' && VALID_ORIENTATIONS.has(src.orientationPref as OrientationPreference)
@@ -136,6 +170,7 @@ class StorageEngineImpl {
       version: 2,
       stars,
       voiceEnabled,
+      voiceRate,
       sfxEnabled,
       orientationPref,
       activeSubjectId,
@@ -264,6 +299,17 @@ class StorageEngineImpl {
     this.state.voiceEnabled = voiceEnabled;
     this.state.sfxEnabled = sfxEnabled;
     this.save();
+  }
+
+  /**
+   * 更新并持久化语音朗读语速（自动执行边界钳位与两位小数规整）
+   * @returns 归一化后实际保存的语速倍速值
+   */
+  public setVoiceRate(rate: number): number {
+    const normalized = normalizeVoiceRate(rate);
+    this.state.voiceRate = normalized;
+    this.save();
+    return normalized;
   }
 
   /**

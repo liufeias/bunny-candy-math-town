@@ -6,6 +6,9 @@
  *   2. 明确“核心微内核”、“公共 UI 组件”与“学科知识插件”之间的接口边界，
  *      确保未来扩展认识钟表、20以内加减法、认识人民币、拼音识字等新模块时，
  *      只需实现本文件定义的标准插件契约即可无缝接入，核心代码零修改。
+ * 本次扩展（v2.2.0）：
+ *   - 在 SpeechProvider 策略接口中新增 `setRate(rate)` 与 `getRate()` 语速控制契约；
+ *   - 在 SaveDataSchema 持久化协议中新增 `voiceRate` 字段，实现语速偏好跨会话自动记忆。
  * =============================================================================
  */
 
@@ -75,13 +78,17 @@ export type KeyboardAction =
 /** 键盘事件监听回调签名 */
 export type KeyboardActionHandler = (action: KeyboardAction) => void;
 
-/** 语音播报策略接口（默认使用浏览器 TTS，未来可无缝扩展真人录制音频包） */
+/** 语音播报策略接口（支持原生 TTS、在线音频降级与未来真人音频包统一语速调节） */
 export interface SpeechProvider {
   init(): void;
   speak(text: string, audioClipKey?: string): void;
   stop(): void;
   setEnabled(enabled: boolean): void;
   isEnabled(): boolean;
+  /** 设置语音朗读倍速（合法范围由 VOICE_RATE_CONFIG 统一约束，默认 0.95x） */
+  setRate(rate: number): void;
+  /** 获取当前生效的语音朗读倍速 */
+  getRate(): number;
 }
 
 /** 单个能力维度的学习统计数据 */
@@ -97,6 +104,8 @@ export interface SaveDataSchema {
   stars: number;
   /** 中文语音自动读题开关 */
   voiceEnabled: boolean;
+  /** 语音朗读倍速（0.60 ~ 1.50，默认 0.95 适配一年级儿童柔和听感） */
+  voiceRate: number;
   /** 互动木琴音效开关 */
   sfxEnabled: boolean;
   /** 手机/网页横竖屏显示偏好 */
@@ -159,7 +168,7 @@ export interface StageController {
 /** 关卡卡片视觉与路由元数据 */
 export interface StageDescriptor {
   id: string;
-  /** 小屋左上角徽标（如“第1站”） */
+  /** 小屋左上角徽标（如“第 1 站”） */
   badge: string;
   /** 关卡主标题（如“魔法打包厂”） */
   title: string;

@@ -1,17 +1,18 @@
 /* =============================================================================
    小兔甜甜糖果屋 · 绘本级专业幼儿益智游戏设计系统（src/styles/main.css）
-   本次精准修复与视觉质感精修：
-     1. 根治【错误提示先在右侧出现再闪跳到中间】的 CSS 动画覆盖 Bug：
-        旧版 .stage-feedback-float 使用 translateX(-50%) 居中，却调用了仅含 scale()
-        的通用 @keyframes popIn，导致动画期间 translateX(-50%) 被覆盖而向右偏移；
-        现改为专属 @keyframes popInCentered，从第 0 帧到结束全程锁定 translateX(-50%)，
-        弹出瞬间丝滑原地居中呈现，彻底杜绝偏移闪跳。
-     2. 根治【首页四座糖果小屋内容靠左、屋顶未撑满、右边留白】的布局 Bug：
-        部分移动浏览器对 <button> 容器上的 display:flex 默认采用收缩对齐，导致子元素
-        .house-roof 与 .house-body 宽度塌缩左偏；现为 .house-card 显式设置
-        align-items: stretch; width: 100%; height: 100%; 并为全部子容器声明
-        width: 100%，同时优化图标、标题、副标题字号与视觉呼吸感，4 座小屋饱满对称。
-     3. 全节点防误选文字、6×2/4×3 满格对称数字软键盘与清晰 HUD 语音状态色完整保留。
+   本次升级与视觉精修（v2.2.0）：
+     1. 全面放大正确/错误悬浮提示条文字与触控关闭按钮：
+        - 桌面/平板端 `.stage-feedback-float` 字号由 15.5px 提升至 19px，加厚内边距
+          与圆角阴影，让一年级孩子一眼看清鼓励语与纠错提示；
+        - 手机横屏端字号由 14px 提升至 17.5px，手机竖屏端由 13.5px 提升至 16.5px，
+          同步放大关闭小圆叉 `.feedback-close-chip` 与 `.toast-pill` / `.parent-gate-error`，
+          全端可读性大幅跃升。
+     2. 新增家长中心【语音朗读语速调节面板】专属样式：
+        包含 `.parent-rate-row`、倍速数值徽标 `.rate-value-badge`、跨端高颜值自定义
+        滑块 `.voice-rate-slider`（兼容 WebKit / Firefox 大号果冻滑块手柄，易于手指拖动）
+        以及四档快捷预设胶囊 `.rate-presets-bar` / `.rate-preset-chip`。
+     3. 完整保留 `popInCentered` 居中弹出动画、大厅四座小屋饱满居中、全节点防误选文字
+        以及横屏 6×2 / 竖屏 4×3 满格对称儿童软键盘。
    ============================================================================= */
 
 :root {
@@ -677,7 +678,7 @@ svg {
 }
 
 /* =============================================================================
-   四、糖果小镇大厅地图（彻底修复按钮子项左偏，4 座小屋饱满对称居中）
+   四、糖果小镇大厅地图（4 座小屋饱满对称居中）
    ============================================================================= */
 .lobby-scene {
   flex: 1;
@@ -762,7 +763,6 @@ svg {
   justify-items: stretch;
 }
 
-/* 关键修复：显式覆盖移动端 <button> 默认对齐，确保屋顶与内容 100% 居中撑满整张卡片 */
 .house-card {
   position: relative;
   display: flex;
@@ -1683,28 +1683,28 @@ svg {
 }
 
 /* =============================================================================
-   悬浮反馈轻横幅（关键修复：采用 popInCentered 动画全程锁定 translateX(-50%)，
-   彻底消除“先偏右出现再闪跳回正中间”的视觉缺陷！）
+   悬浮正确/错误反馈横幅（v2.2.0 大字清晰升级：19px 醒目字号 + popInCentered 居中弹出）
    ============================================================================= */
 .stage-feedback-float {
   position: absolute;
   left: 50%;
-  top: 68px;
+  top: 66px;
   transform: translateX(-50%);
   transform-origin: center top;
   z-index: 85;
-  max-width: 86%;
-  padding: 10px 18px;
-  border-radius: 16px;
-  font-size: 15.5px;
-  font-weight: 800;
-  line-height: 1.45;
+  max-width: 88%;
+  padding: 13px 22px;
+  border-radius: 18px;
+  font-size: 19px;
+  font-weight: 900;
+  line-height: 1.5;
+  letter-spacing: 0.25px;
   text-align: center;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.2);
   display: none;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   cursor: pointer;
   pointer-events: auto;
   will-change: transform, opacity;
@@ -1716,33 +1716,33 @@ svg {
 }
 
 .stage-feedback-float.is-ok {
-  background: rgba(240, 253, 244, 0.97);
-  border: 2.5px solid var(--ok-400);
+  background: rgba(240, 253, 244, 0.98);
+  border: 3px solid var(--ok-400);
   color: var(--ok-700);
 }
 
 .stage-feedback-float.is-hint {
-  background: rgba(255, 251, 235, 0.97);
-  border: 2.5px solid var(--amber-400);
+  background: rgba(255, 251, 235, 0.98);
+  border: 3px solid var(--amber-400);
   color: var(--amber-800);
 }
 
 .feedback-close-chip {
   flex-shrink: 0;
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
-  background: rgba(15, 23, 42, 0.08);
+  background: rgba(15, 23, 42, 0.1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 900;
-  opacity: 0.75;
+  opacity: 0.82;
 }
 
 /* =============================================================================
-   八、弹窗系统
+   八、弹窗系统与家长中心语速调节控件
    ============================================================================= */
 .modal-backdrop {
   position: absolute;
@@ -1836,7 +1836,7 @@ svg {
 
 .parent-gate-tip {
   margin: 0 0 10px;
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--ink-500);
 }
@@ -1870,9 +1870,9 @@ svg {
 }
 
 .parent-gate-error {
-  min-height: 20px;
+  min-height: 24px;
   margin-bottom: 8px;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 800;
   color: #dc2626;
 }
@@ -1922,6 +1922,115 @@ svg {
 .parent-setting-row small {
   font-size: 12px;
   color: var(--ink-500);
+}
+
+/* 家长中心：语音朗读语速调节专属面板 */
+.parent-rate-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.parent-rate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rate-value-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 64px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--pink-50);
+  border: 2px solid var(--pink-400);
+  color: var(--pink-800);
+  font-size: 14.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.parent-rate-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rate-edge-label {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink-500);
+  flex-shrink: 0;
+}
+
+.voice-rate-slider {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--ones-200) 0%, var(--pink-200) 55%, var(--tens-200) 100%);
+  outline: none;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.voice-rate-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #f9a8d4 0%, #ec4899 100%);
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(219, 39, 119, 0.4);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.voice-rate-slider::-webkit-slider-thumb:active {
+  transform: scale(1.16);
+}
+
+.voice-rate-slider::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #f9a8d4 0%, #ec4899 100%);
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(219, 39, 119, 0.4);
+  cursor: pointer;
+}
+
+.rate-presets-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.rate-preset-chip {
+  height: 34px;
+  border-radius: 10px;
+  border: 2px solid var(--ink-200);
+  background: #ffffff;
+  color: var(--ink-700);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.rate-preset-chip:active {
+  transform: scale(0.96);
+}
+
+.rate-preset-chip.active {
+  background: var(--pink-500);
+  border-color: var(--pink-600);
+  color: #ffffff;
+  box-shadow: 0 3px 8px rgba(236, 72, 153, 0.26);
 }
 
 .report-module-card {
@@ -1997,13 +2106,13 @@ svg {
 }
 
 .toast-pill {
-  padding: 8px 18px;
+  padding: 9px 20px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(15, 23, 42, 0.92);
   color: #ffffff;
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 800;
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.24);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.25);
   animation: popIn 0.18s ease;
   white-space: nowrap;
 }
@@ -2168,10 +2277,12 @@ svg {
   font-size: 21px;
 }
 
+/* 手机横屏：放大正确/错误悬浮提示字号至 17.5px */
 .game-stage-frame[data-device="mobile"][data-layout="landscape"] .stage-feedback-float {
-  top: 56px;
-  font-size: 14px;
-  padding: 8px 14px;
+  top: 52px;
+  font-size: 17.5px;
+  padding: 10px 18px;
+  max-width: 92%;
 }
 
 /* =============================================================================
@@ -2405,10 +2516,11 @@ svg {
   padding: 8px 10px;
 }
 
+/* 手机竖屏：放大正确/错误悬浮提示字号至 16.5px */
 .game-stage-frame[data-layout="portrait"] .stage-feedback-float {
-  top: 76px;
-  font-size: 13.5px;
-  padding: 8px 12px;
+  top: 72px;
+  font-size: 16.5px;
+  padding: 10px 16px;
   max-width: 94%;
 }
 

@@ -1,13 +1,10 @@
 /**
  * =============================================================================
  * 应用外壳与全局场景状态机中枢（src/shell/app.ts）
- * 本次修复与升级要点：
- *   1. 适配全新三层策略中文语音引擎（VoiceEngine）：
- *      将原严苛的原生 API 校验 `isTtsSupported()` 升级为全通道可用性校验
- *      `isAnySpeechAvailable()`，彻底消除国产安卓系统默认浏览器（小米/华为/OPPO/vivo
- *      及微信 X5 内核）因缺少 Web SpeechSynthesis 而误弹“不支持语音合成”的问题。
- *   2. 保持“打开网页自动全屏”双阶引擎、HUD 清晰“语音开/已静音”双态分离按钮、
- *      “读题”独立重播键、5 题一小轮通关撒花闭环及双层家长安全门完整无损。
+ * 本次升级要点（v2.2.0）：
+ *   - 应用启动时自动将本地存档中保存的 `voiceRate` 同步注入 `VoiceEngine.setRate()`，
+ *     确保每次重新打开网页均自动恢复家长/孩子偏好的朗读语速；
+ *   - 在家长中心音频偏好变更回调与一键重置数据回调中，同步刷新 `VoiceEngine.setRate()`。
  * =============================================================================
  */
 
@@ -76,7 +73,7 @@ class GameAppImpl {
     this.hudEl = document.getElementById('hudLayer');
     this.sceneEl = document.getElementById('sceneLayer');
 
-    // 1. 载入本地持久化存档，恢复用户上次的声音与横竖屏偏好
+    // 1. 载入本地持久化存档，恢复用户上次的声音开关、朗读语速与横竖屏偏好
     const save = StorageEngine.load();
     this.activeModuleId = getModuleById(save.activeSubjectId).id;
 
@@ -86,10 +83,11 @@ class GameAppImpl {
     });
     KeyboardDispatcher.init();
 
-    // 3. 初始化木琴音效引擎与全安卓兼容三层中文语音引擎
+    // 3. 初始化木琴音效引擎与全安卓兼容三层中文语音引擎（同步上次保存的朗读语速）
     AudioEngine.setEnabled(save.sfxEnabled);
     AudioEngine.init();
     VoiceEngine.setEnabled(save.voiceEnabled);
+    VoiceEngine.setRate(save.voiceRate);
     VoiceEngine.init();
 
     // 4. 启动跨端三态自适应视口引擎与“进入自动全屏”双阶策略
@@ -409,7 +407,6 @@ class GameAppImpl {
       this.enterLobby(false);
     });
 
-    // 独立清晰的【语音开 / 已静音】状态切换按钮（全通道检测，彻底兼容国产安卓浏览器）
     document.getElementById('hudVoiceToggleBtn')?.addEventListener('click', () => {
       const save = StorageEngine.getData();
       const nextVoice = !save.voiceEnabled;
@@ -432,7 +429,6 @@ class GameAppImpl {
       }
     });
 
-    // 关卡内【读题】重播按钮（若当前静音则温柔提示；已开启则立即通过三层引擎朗读）
     document.getElementById('hudReplayVoiceBtn')?.addEventListener('click', () => {
       AudioEngine.pop();
       if (!VoiceEngine.isAnySpeechAvailable()) {
@@ -498,6 +494,7 @@ class GameAppImpl {
       onAudioPrefsChange: () => {
         const d = StorageEngine.getData();
         VoiceEngine.setEnabled(d.voiceEnabled);
+        VoiceEngine.setRate(d.voiceRate);
         AudioEngine.setEnabled(d.sfxEnabled);
         this.syncVoiceToggleUi();
       },
@@ -506,6 +503,7 @@ class GameAppImpl {
         const fresh = StorageEngine.getData();
         AudioEngine.setEnabled(fresh.sfxEnabled);
         VoiceEngine.setEnabled(fresh.voiceEnabled);
+        VoiceEngine.setRate(fresh.voiceRate);
         ViewportEngine.setPreference(fresh.orientationPref);
         this.activeModuleId = getModuleById(fresh.activeSubjectId).id;
         this.enterLobby(false);
@@ -514,9 +512,6 @@ class GameAppImpl {
     });
   }
 
-  /**
-   * 同步更新 HUD 语音状态按钮的图标、颜色与文案，保证开关态一目了然
-   */
   private syncVoiceToggleUi(): void {
     const btn = document.getElementById('hudVoiceToggleBtn');
     if (!btn) return;

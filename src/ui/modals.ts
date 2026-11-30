@@ -1,17 +1,24 @@
 /**
  * =============================================================================
  * 统一模态弹窗中心（src/ui/modals.ts）
- * 本次增强：
- *   - 在家长中心【难度与系统设置】标签页中新增“当前语音引擎状态诊断 + 一键试听测试”
- *     功能，实时展示设备正在使用“系统本地中文语音”还是“安卓兼容高清在线语音”，
- *     方便家长一眼确认并当场试听音量与清晰度。
+ * 本次升级（v2.2.0）：
+ *   - 在家长中心【难度与系统设置】标签页中新增“语音朗读语速调节”交互面板：
+ *     支持【慢速 0.75x / 标准 0.95x / 稍快 1.15x / 快速 1.35x】四档一键快选，
+ *     同时提供 0.60x ~ 1.50x（步进 0.05x）无级精细滑块；
+ *     拖动或点击档位后实时写入本地存储并同步至 VoiceEngine，松手/选档可立刻点
+ *     “试听”检验当前语速是否最适合孩子。
  *   - 完整保留贴纸收集册、多学科动态学情诊断报告、每 5 题结算礼盒与安全清理逻辑。
  * =============================================================================
  */
 
 import { AudioEngine } from '../core/audio';
 import { KeyboardDispatcher } from '../core/kid-guard';
-import { STICKER_CATALOG, StorageEngine } from '../core/storage';
+import {
+  STICKER_CATALOG,
+  StorageEngine,
+  VOICE_RATE_CONFIG,
+  VOICE_RATE_PRESETS
+} from '../core/storage';
 import type { OrientationPreference, SubjectModulePlugin } from '../core/types';
 import { showStageToast } from '../core/utils';
 import { VoiceEngine } from '../core/voice';
@@ -25,7 +32,7 @@ export interface ParentCenterCallbacks {
   onDifficultyChange: (moduleId: string, difficultyId: string) => void;
   /** 家长修改了横竖屏方向偏好 */
   onOrientationChange: (pref: OrientationPreference) => void;
-  /** 家长修改了语音或音效开关 */
+  /** 家长修改了语音开关、语速或音效开关 */
   onAudioPrefsChange: () => void;
   /** 家长确认清空全部学习进度与统计 */
   onResetAllData: () => void;
@@ -176,7 +183,7 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
     `;
   };
 
-  /** 动态渲染通用声音/屏幕偏好、语音引擎诊断试听与全部学科难度档位配置 */
+  /** 动态渲染通用声音/语速/屏幕偏好与全部学科难度档位配置 */
   const buildSettingsTabHtml = (): string => {
     const save = StorageEngine.getData();
     const voiceDiag = VoiceEngine.getEngineDiagnostics();
@@ -205,6 +212,19 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
       })
       .join('');
 
+    const presetChipsHtml = VOICE_RATE_PRESETS.map((preset) => {
+      const isSelected = Math.abs(save.voiceRate - preset.rate) < 0.025;
+      return `
+        <button
+          type="button"
+          class="rate-preset-chip js-rate-preset ${isSelected ? 'active' : ''}"
+          data-rate="${preset.rate.toFixed(2)}"
+        >
+          ${preset.label}
+        </button>
+      `;
+    }).join('');
+
     return `
       ${difficultyRows}
 
@@ -220,6 +240,34 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
           <button type="button" id="pcToggleVoice" class="jelly-btn jelly-sm ${save.voiceEnabled ? 'jelly-green' : 'jelly-soft'}">
             ${save.voiceEnabled ? '已开启' : '已关闭'}
           </button>
+        </div>
+      </div>
+
+      <!-- 语音朗读语速调节面板（预设档位 + 0.60x ~ 1.50x 精细滑块） -->
+      <div class="parent-setting-row parent-rate-row">
+        <div class="parent-rate-head">
+          <div>
+            <strong>语音朗读语速</strong>
+            <small>支持 0.60x ~ 1.50x 自由调节，实时应用于原生与在线语音</small>
+          </div>
+          <span class="rate-value-badge" id="pcRateValue">${save.voiceRate.toFixed(2)}x</span>
+        </div>
+        <div class="parent-rate-slider-wrap">
+          <span class="rate-edge-label">慢</span>
+          <input
+            type="range"
+            id="pcVoiceRateSlider"
+            class="voice-rate-slider"
+            min="${VOICE_RATE_CONFIG.min}"
+            max="${VOICE_RATE_CONFIG.max}"
+            step="${VOICE_RATE_CONFIG.step}"
+            value="${save.voiceRate}"
+            aria-label="语音朗读语速滑块"
+          />
+          <span class="rate-edge-label">快</span>
+        </div>
+        <div class="rate-presets-bar" id="pcRatePresets">
+          ${presetChipsHtml}
         </div>
       </div>
 
@@ -255,6 +303,22 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
         </button>
       </div>
     `;
+  };
+
+  /** 局部无闪烁更新语速数字徽标、滑块位置与预设档位高亮 */
+  const syncRateControlUi = (rate: number): void => {
+    const valBadge = backdrop.querySelector<HTMLElement>('#pcRateValue');
+    if (valBadge) {
+      valBadge.textContent = `${rate.toFixed(2)}x`;
+    }
+    const slider = backdrop.querySelector<HTMLInputElement>('#pcVoiceRateSlider');
+    if (slider) {
+      slider.value = String(rate);
+    }
+    backdrop.querySelectorAll<HTMLButtonElement>('.js-rate-preset').forEach((chip) => {
+      const chipRate = Number(chip.dataset.rate);
+      chip.classList.toggle('active', Math.abs(chipRate - rate) < 0.025);
+    });
   };
 
   const renderModal = (): void => {
@@ -310,7 +374,7 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
       backdrop.querySelector('#pcTestVoice')?.addEventListener('click', () => {
         AudioEngine.pop();
         VoiceEngine.speakTest();
-        showStageToast('正在播报试听语音，请确认手机媒体音量已调大', 2400);
+        showStageToast(`正在以 ${VoiceEngine.getRate().toFixed(2)}x 语速试听`, 2200);
       });
 
       backdrop.querySelector('#pcToggleVoice')?.addEventListener('click', () => {
@@ -320,6 +384,32 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
         VoiceEngine.setEnabled(nextVoice);
         callbacks.onAudioPrefsChange();
         renderModal();
+      });
+
+      // 精细滑块拖动：实时更新语速显示与引擎倍速，松手时自动落盘并提示
+      const rateSlider = backdrop.querySelector<HTMLInputElement>('#pcVoiceRateSlider');
+      rateSlider?.addEventListener('input', () => {
+        const nextRate = StorageEngine.setVoiceRate(Number(rateSlider.value));
+        VoiceEngine.setRate(nextRate);
+        syncRateControlUi(nextRate);
+        callbacks.onAudioPrefsChange();
+      });
+      rateSlider?.addEventListener('change', () => {
+        AudioEngine.pop();
+        showStageToast(`语音语速已设为 ${VoiceEngine.getRate().toFixed(2)}x`, 1600);
+      });
+
+      // 常用档位一键快选（慢速 / 标准 / 稍快 / 快速）
+      backdrop.querySelectorAll<HTMLButtonElement>('.js-rate-preset').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const targetRate = Number(chip.dataset.rate);
+          const applied = StorageEngine.setVoiceRate(targetRate);
+          VoiceEngine.setRate(applied);
+          syncRateControlUi(applied);
+          callbacks.onAudioPrefsChange();
+          AudioEngine.pop();
+          showStageToast(`语音语速已切换为 ${applied.toFixed(2)}x`, 1600);
+        });
       });
 
       backdrop.querySelector('#pcToggleSfx')?.addEventListener('click', () => {

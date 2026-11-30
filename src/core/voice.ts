@@ -1,27 +1,45 @@
 /**
  * =============================================================================
  * 全端零静音 · 三层策略幼教中文语音播报引擎（src/core/voice.ts）
- * 彻底解决国产安卓手机系统默认浏览器（小米/华为/荣耀/OPPO/vivo/微信X5）无声问题：
- *   【第 1 层：预置真人音频包】（registerAudioClips）
- *     如部署了本地真人录音文件，100% 跨平台优先播放。
- *   【第 2 层：浏览器原生 Web Speech API】（SpeechSynthesis）
- *     - 修复部分安卓 WebView 中 `typeof SpeechSynthesisUtterance === 'object'`
- *       被旧代码误判为不支持的缺陷；
- *     - 修复 cancel()+speak() 竞态吞音、规避国内安卓误选 Google 云端音色、强引用防 GC；
- *     - 内置 1100ms 真实发声健康探测：部分安卓定制浏览器虽暴露了假 speechSynthesis
- *       接口但调用 speak() 毫无反应，超时未触发 onstart 自动判定原生 TTS 不可用，
- *       并**瞬时无感降级至第 3 层在线音频引擎**，同时记住结果避免后续题目白等！
- *   【第 3 层：多源在线中文语音流兜底引擎（全安卓浏览器 100% 兼容）】
- *     - 使用在用户首次触摸手势中预热解锁的**单一共享 HTMLAudioElement 实例**，
- *       确保在任意国产安卓默认浏览器及微信内置浏览器中都能在自动切题时持续发声；
- *     - 内置多线路高可用容错切换（有道中文语音 -> 百度翻译中文语音）与按标点智能分句
- *       顺序连播，某条线路异常瞬间切换备用线路，零卡死、零报错弹窗。
+ * 核心架构与高健壮性设计：
+ *   【全通道统一语速调节能力（0.60x ~ 1.50x）】
+ *     - 实现 SpeechProvider 契约的 `setRate(rate)` 与 `getRate()` 方法，通过
+ *       `normalizeVoiceRate()` 强制钳位在安全物理区间内，防止非法数值导致浏览器异常；
+ *     - 第 1 层（预置真人音频）与第 3 层（安卓兼容在线中文语音流）：通过独立结构化
+ *       兼容接口 `VendorPitchAudioCompat` 安全启用 `preservesPitch`（及 webkit/moz
+ *       厂商前缀），实现“变速不变调”，调慢不低沉、调快不变尖锐，保护低龄儿童听觉体验；
+ *     - 第 2 层（浏览器原生 Web Speech API）：同步设置 `utter.rate = this.rate`。
+ *   【三层高可用发声保障】
+ *     - 第 1 层：预置真人音频包（registerAudioClips）最高优先级播放；
+ *     - 第 2 层：浏览器原生本地中文 TTS + 1150ms 真实发声健康探测；
+ *     - 第 3 层：多源在线中文语音流兜底引擎（共享经首次手势预热解锁的 HTMLAudioElement
+ *       单例，彻底解决国产安卓系统默认浏览器阉割 SpeechSynthesis 导致的无声问题）。
+ *   【本次 TypeScript 严格模式编译修复】
+ *     1. 修复 TS2430：移除直接继承 HTMLAudioElement 并覆写可选 `preservesPitch?` 的
+ *        接口定义，改用独立结构化兼容接口 `VendorPitchAudioCompat`，彻底消除与
+ *        TypeScript 5.7+ 内置必选属性 `HTMLMediaElement.preservesPitch: boolean` 的冲突。
+ *     2. 修复 TS2322：为实例字段 `rate` 显式标注 `number` 类型，避免从 `Object.freeze`
+ *        常量 `VOICE_RATE_CONFIG.defaultRate` 被过度收窄推断为字面量类型 `0.95`。
  * =============================================================================
  */
 
+import { normalizeVoiceRate, VOICE_RATE_CONFIG } from './storage';
 import type { SpeechProvider } from './types';
 
 export type VoiceSpeakingListener = (isSpeaking: boolean) => void;
+
+/**
+ * 跨浏览器“变速不变调”属性结构化兼容接口
+ * 说明：
+ *   不直接继承 lib.dom.d.ts 中的 HTMLAudioElement，避免因不同 TypeScript 版本内置
+ *   `HTMLMediaElement.preservesPitch` 可选性差异触发 TS2430 继承冲突，同时兼容
+ *   旧版 WebKit（Safari / 国产定制 WebView）与 Gecko（Firefox）前缀属性。
+ */
+interface VendorPitchAudioCompat {
+  preservesPitch?: boolean;
+  webkitPreservesPitch?: boolean;
+  mozPreservesPitch?: boolean;
+}
 
 /** 极短 44 字节合法静音 WAV，用于在首次触摸手势中静默解锁移动端共享 Audio 媒体管道 */
 const SILENT_WAV_DATA_URI =
@@ -42,6 +60,11 @@ export type ActiveVoiceMode = 'native-tts' | 'online-audio' | 'offline-fallback'
 
 class VoiceEngineImpl implements SpeechProvider {
   private enabled = true;
+  /**
+   * 当前全局生效的朗读语速倍速（合法区间 0.60 ~ 1.50，默认 0.95x）
+   * 显式声明为 number 类型，防止因 VOICE_RATE_CONFIG 经 Object.freeze 冻结导致推断为字面量 0.95
+   */
+  private rate: number = VOICE_RATE_CONFIG.defaultRate;
   private zhLocalVoice: SpeechSynthesisVoice | null = null;
   /** 共享且经用户手势预热解锁的 Audio 单例（解决安卓异步自动切题无法播放音频的核心利器） */
   private sharedAudio: HTMLAudioElement | null = null;
@@ -113,8 +136,7 @@ class VoiceEngineImpl implements SpeechProvider {
 
   /**
    * 宽容检测浏览器是否暴露原生 Web SpeechSynthesis API
-   * 注意：部分安卓定制内核中 `typeof SpeechSynthesisUtterance` 为 'object' 而非 'function'，
-   * 故采用真值存在性检测避免误杀。
+   * 说明：部分安卓定制内核中 `typeof SpeechSynthesisUtterance` 为 'object'，因此采用存在性判断避免误杀
    */
   public hasNativeTtsApi(): boolean {
     if (typeof window === 'undefined') {
@@ -189,6 +211,28 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
+   * 设置全局语音朗读倍速（0.60x ~ 1.50x）
+   * 若当前正在通过共享 Audio 播放语音，立即实时同步 playbackRate 使调节即时生效
+   */
+  public setRate(rate: number): void {
+    this.rate = normalizeVoiceRate(rate);
+    if (this.sharedAudio) {
+      try {
+        this.applyAudioRate(this.sharedAudio);
+      } catch {
+        // 忽略个别浏览器内核在音频尚未就绪前设置 playbackRate 抛出的异常
+      }
+    }
+  }
+
+  /**
+   * 获取当前生效的语音朗读倍速
+   */
+  public getRate(): number {
+    return this.rate;
+  }
+
+  /**
    * 对外标准停止接口（严格符合 SpeechProvider 契约）
    */
   public stop(): void {
@@ -196,16 +240,15 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 家长中心或用户主动触发的语音试听测试
+   * 家长中心或用户主动触发的语音试听测试（以当前调节后的语速即时播报）
    */
   public speakTest(): void {
     this.gestureUnlocked = true;
     this.ensureSharedAudio();
     const prevEnabled = this.enabled;
     this.enabled = true;
-    this.speak('你好呀小朋友！小兔甜甜糖果屋的语音读题工作正常哦！');
+    this.speak('你好呀小朋友！现在听到的就是当前的朗读语速哦！');
     if (!prevEnabled) {
-      // 保持状态与用户开关一致，试听仅作即时检测
       this.enabled = prevEnabled;
     }
   }
@@ -225,7 +268,6 @@ class VoiceEngineImpl implements SpeechProvider {
       window.removeEventListener('touchstart', unlock, true);
       window.removeEventListener('keydown', unlock, true);
 
-      // 1. 静默预热共享 HTMLAudioElement（解锁安卓国产浏览器异步音频播放权限）
       this.primeSharedAudioOnGesture();
 
       if (!this.enabled) {
@@ -233,7 +275,6 @@ class VoiceEngineImpl implements SpeechProvider {
         return;
       }
 
-      // 2. 若支持原生 TTS，顺带解锁系统 TTS 通道
       if (this.nativeTtsHealthy && this.hasNativeTtsApi()) {
         try {
           const synth = window.speechSynthesis;
@@ -248,11 +289,10 @@ class VoiceEngineImpl implements SpeechProvider {
             synth.speak(primer);
           }
         } catch {
-          // 忽略异常
+          // 忽略解锁异常
         }
       }
 
-      // 3. 若页面刚打开时暂存了首句语音，立即在当前用户手势上下文中补播
       if (this.deferredBeforeGesture) {
         const task = this.deferredBeforeGesture;
         this.deferredBeforeGesture = null;
@@ -266,7 +306,7 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 惰性创建全局共享 Audio 元素
+   * 惰性创建全局共享 HTMLAudioElement，并启用“变速不变调”特性
    */
   private ensureSharedAudio(): HTMLAudioElement | null {
     if (typeof Audio === 'undefined') {
@@ -277,9 +317,23 @@ class VoiceEngineImpl implements SpeechProvider {
       el.preload = 'auto';
       el.setAttribute('playsinline', 'true');
       el.setAttribute('webkit-playsinline', 'true');
+      this.applyAudioRate(el);
       this.sharedAudio = el;
     }
     return this.sharedAudio;
+  }
+
+  /**
+   * 为 HTMLAudioElement 应用当前语速并开启跨浏览器音调保持（preservesPitch）
+   * 通过结构化兼容接口安全写入标准属性及厂商前缀，兼容全部主流移动端与桌面端内核
+   */
+  private applyAudioRate(audio: HTMLAudioElement): void {
+    const pitchAudio = audio as unknown as VendorPitchAudioCompat;
+    pitchAudio.preservesPitch = true;
+    pitchAudio.webkitPreservesPitch = true;
+    pitchAudio.mozPreservesPitch = true;
+    audio.defaultPlaybackRate = this.rate;
+    audio.playbackRate = this.rate;
   }
 
   /**
@@ -308,7 +362,7 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 安全清理并释放当前原生朗读对象
+   * 安全释放当前原生朗读实例并解绑事件回调，杜绝中断后过期回调误触发
    */
   private releaseCurrentUtterance(): void {
     const active = this.currentUtterance;
@@ -324,7 +378,7 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 安全停止共享 Audio 播放并解绑回调（不销毁实例，保留已解锁状态）
+   * 复位共享 Audio 播放状态（保留已解锁的媒体实例，仅暂停并解绑本次事件回调）
    */
   private resetSharedAudioPlayback(): void {
     const audio = this.sharedAudio;
@@ -341,7 +395,7 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 内部停止逻辑，返回是否向原生 speechSynthesis 发出过 cancel()
+   * 内部停止流程：返回本次是否向原生 speechSynthesis 发出了 cancel() 指令
    */
   private stopInternal(): boolean {
     this.speakToken += 1;
@@ -425,13 +479,11 @@ class VoiceEngineImpl implements SpeechProvider {
       return;
     }
 
-    // 原生 TTS 不可用（例如国产安卓系统默认浏览器、微信 X5 内核）-> 直接启用在线音频中文语音
     this.speakViaOnlineAudio(text, token);
   }
 
   /**
-   * 执行浏览器原生 TTS，并挂接 1150ms 真实发声健康探测器：
-   * 若安卓浏览器只暴露空壳 API 导致静音，自动标记 nativeTtsHealthy = false 并无缝切至在线语音
+   * 执行浏览器原生 TTS，并应用当前用户设定的朗读语速（this.rate）
    */
   private executeNativeTtsWithFallback(text: string, token: number): void {
     if (!this.hasNativeTtsApi() || token !== this.speakToken) {
@@ -447,7 +499,7 @@ class VoiceEngineImpl implements SpeechProvider {
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'zh-CN';
       utter.volume = 1.0;
-      utter.rate = 0.94;
+      utter.rate = this.rate;
       utter.pitch = 1.08;
 
       if (this.zhLocalVoice) {
@@ -468,7 +520,6 @@ class VoiceEngineImpl implements SpeechProvider {
         } catch {
           // 忽略异常
         }
-        // 记录原生 TTS 在当前浏览器异常，后续题目直接走高速在线语音，零等待
         this.nativeTtsHealthy = false;
         this.speakViaOnlineAudio(text, token);
       };
@@ -495,7 +546,6 @@ class VoiceEngineImpl implements SpeechProvider {
         if (token !== this.speakToken || this.currentUtterance !== utter) {
           return;
         }
-        // canceled / interrupted 属于主动打断，不算故障；其他错误则自动降级到在线音频
         const errCode = ev && typeof ev.error === 'string' ? ev.error : '';
         if (errCode === 'canceled' || errCode === 'interrupted') {
           this.releaseCurrentUtterance();
@@ -507,7 +557,6 @@ class VoiceEngineImpl implements SpeechProvider {
 
       synth.speak(utter);
 
-      // 健康探测看门狗：先在 320ms 轻推 resume，若 1150ms 仍未开始且未处于发声状态则自动切在线语音
       this.clearNativeHealthTimer();
       this.nativeHealthTimer = window.setTimeout(() => {
         this.nativeHealthTimer = null;
@@ -576,11 +625,9 @@ class VoiceEngineImpl implements SpeechProvider {
       const segment = chunks[chunkIdx];
       const totalProviders = ONLINE_TTS_PROVIDERS.length;
 
-      // 从上次成功线路开始轮询，全部容错尝试
       const tryProvider = (attemptOffset: number): void => {
         if (token !== this.speakToken) return;
         if (attemptOffset >= totalProviders) {
-          // 所有在线线路均不可达（如设备完全断网）时，静默收尾不弹窗打扰孩子
           this.notifySpeaking(false);
           return;
         }
@@ -612,7 +659,7 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 使用共享且已解锁的 HTMLAudioElement 播放单段语音 URL
+   * 使用共享且已解锁的 HTMLAudioElement 播放单段语音 URL，并强制同步当前语速
    */
   private playSingleAudioUrl(
     url: string,
@@ -643,6 +690,8 @@ class VoiceEngineImpl implements SpeechProvider {
 
       audio.onplay = () => {
         if (token === this.speakToken) {
+          // 部分安卓内核在加载新 src 后会将 playbackRate 重置为 1.0，在 onplay 时再次强同步
+          this.applyAudioRate(audio);
           this.deferredBeforeGesture = null;
           this.notifySpeaking(true);
         }
@@ -662,6 +711,7 @@ class VoiceEngineImpl implements SpeechProvider {
       };
 
       audio.src = url;
+      this.applyAudioRate(audio);
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
