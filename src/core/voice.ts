@@ -1,39 +1,47 @@
 /**
  * =============================================================================
- * 全端零静音 · 三层策略幼教中文语音播报引擎（src/core/voice.ts）
- * 核心架构与高健壮性设计：
+ * 全端零静音 · 在线/离线智能自适应三层中文语音播报引擎（src/core/voice.ts）
+ * 核心架构与高健壮性设计（v2.3.0 离线单文件智能兼容版）：
+ *   【断网纯本地 + 联网自动在线兜底策略】
+ *     - 无论运行在服务端部署版还是独立离线单文件版（__OFFLINE_BUILD__），引擎都会
+ *       实时感知网络连通态（navigator.onLine）：
+ *       1. 断网状态下（offline）：严格屏蔽一切外网语音请求，零 DNS 挂起、零 1150ms
+ *          无意义等待，100% 纯本地运行（预置音频 -> 系统原生本地中文 TTS）；
+ *       2. 联网状态下（online）：即使打开的是本地离线单文件 .html，若遇到国产安卓
+ *          默认浏览器阉割原生 TTS 或静默吞音，依然自动无感降级至多线路在线中文语音，
+ *          兼顾“纯离线可用”与“联网全终端有声”。
  *   【全通道统一语速调节能力（0.60x ~ 1.50x）】
- *     - 实现 SpeechProvider 契约的 `setRate(rate)` 与 `getRate()` 方法，通过
- *       `normalizeVoiceRate()` 强制钳位在安全物理区间内，防止非法数值导致浏览器异常；
- *     - 第 1 层（预置真人音频）与第 3 层（安卓兼容在线中文语音流）：通过独立结构化
- *       兼容接口 `VendorPitchAudioCompat` 安全启用 `preservesPitch`（及 webkit/moz
- *       厂商前缀），实现“变速不变调”，调慢不低沉、调快不变尖锐，保护低龄儿童听觉体验；
- *     - 第 2 层（浏览器原生 Web Speech API）：同步设置 `utter.rate = this.rate`。
- *   【三层高可用发声保障】
- *     - 第 1 层：预置真人音频包（registerAudioClips）最高优先级播放；
- *     - 第 2 层：浏览器原生本地中文 TTS + 1150ms 真实发声健康探测；
- *     - 第 3 层：多源在线中文语音流兜底引擎（共享经首次手势预热解锁的 HTMLAudioElement
- *       单例，彻底解决国产安卓系统默认浏览器阉割 SpeechSynthesis 导致的无声问题）。
- *   【本次 TypeScript 严格模式编译修复】
- *     1. 修复 TS2430：移除直接继承 HTMLAudioElement 并覆写可选 `preservesPitch?` 的
- *        接口定义，改用独立结构化兼容接口 `VendorPitchAudioCompat`，彻底消除与
- *        TypeScript 5.7+ 内置必选属性 `HTMLMediaElement.preservesPitch: boolean` 的冲突。
- *     2. 修复 TS2322：为实例字段 `rate` 显式标注 `number` 类型，避免从 `Object.freeze`
- *        常量 `VOICE_RATE_CONFIG.defaultRate` 被过度收窄推断为字面量类型 `0.95`。
+ *     - 原生 TTS 通过 `utter.rate` 精准控速；
+ *     - HTML5 Audio 通道通过 `VendorPitchAudioCompat` 开启跨浏览器“变速不变调”
+ *       （preservesPitch），调慢不低沉、调快不尖锐，保护低龄儿童听觉舒适度。
+ *   【全内核兼容加固与本次 TS2304 修复】
+ *     - 在当前模块内显式声明模块级编译期常量 `declare const __OFFLINE_BUILD__: boolean | undefined;`，
+ *       使其彻底摆脱对外部 `src/vite-env.d.ts` 及 `tsconfig.json` `include/types` 配置的强依赖，
+ *       无论外部声明文件是否存在，TypeScript 严格类型检查（`tsc --noEmit`）均 100% 通过且零冲突；
+ *       同时辅以 DOM 离线脚本标识 `#offlineAppBundle` 二重探测，确保离线模式识别万无一失。
+ *     - 废弃 ES2018 零宽后行断言正则，改用全浏览器原生兼容的分句匹配算法，彻底杜绝
+ *       旧版 iOS Safari 与老旧安卓 WebView 在解析离线单文件脚本时出现语法报错。
  * =============================================================================
  */
 
 import { normalizeVoiceRate, VOICE_RATE_CONFIG } from './storage';
 import type { SpeechProvider } from './types';
 
+/**
+ * 编译期离线构建标志的模块级自包含类型声明
+ * 说明：
+ *   1. 由 `vite.config.offline.ts` 通过 Vite `define` 在离线打包阶段静态替换为 `true`；
+ *   2. 在常规开发与服务端构建中未定义该标识符，运行时通过 `typeof __OFFLINE_BUILD__ === 'boolean'`
+ *      安全短路求值，绝不触发 ReferenceError；
+ *   3. 声明位于 ES 模块作用域内，既可独立通过 `tsc --noEmit`，亦不会与外部全局 `vite-env.d.ts` 冲突。
+ */
+declare const __OFFLINE_BUILD__: boolean | undefined;
+
 export type VoiceSpeakingListener = (isSpeaking: boolean) => void;
 
 /**
  * 跨浏览器“变速不变调”属性结构化兼容接口
- * 说明：
- *   不直接继承 lib.dom.d.ts 中的 HTMLAudioElement，避免因不同 TypeScript 版本内置
- *   `HTMLMediaElement.preservesPitch` 可选性差异触发 TS2430 继承冲突，同时兼容
- *   旧版 WebKit（Safari / 国产定制 WebView）与 Gecko（Firefox）前缀属性。
+ * 独立声明不继承 HTMLAudioElement，彻底免疫不同 TypeScript 版本 DOM 库属性冲突
  */
 interface VendorPitchAudioCompat {
   preservesPitch?: boolean;
@@ -45,7 +53,7 @@ interface VendorPitchAudioCompat {
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
-/** 原生 TTS 启动健康探测超时（毫秒）：超时无声自动判定为安卓空实现并切换在线语音引擎 */
+/** 原生 TTS 启动健康探测超时（毫秒）：超时无声自动判定为安卓空实现并在联网时切换在线语音 */
 const NATIVE_TTS_HEALTH_TIMEOUT_MS = 1150;
 
 /** 在线中文语音多线路 URL 构造器（无 CORS 限制，HTML5 Audio 直接流式播放） */
@@ -55,18 +63,21 @@ const ONLINE_TTS_PROVIDERS: ReadonlyArray<(segment: string) => string> = [
     `https://fanyi.baidu.com/gettts?lan=zh&text=${encodeURIComponent(segment)}&spd=4&source=web`
 ];
 
-/** 语音引擎运行模式（供家长中心诊断展示） */
-export type ActiveVoiceMode = 'native-tts' | 'online-audio' | 'offline-fallback';
+/** 语音引擎运行模式（供家长中心状态诊断展示） */
+export type ActiveVoiceMode = 'native-tts' | 'online-audio' | 'offline-no-tts' | 'offline-fallback';
+
+/** 实时发声能力检查结果 */
+export interface SpeechAvailabilityCheck {
+  ok: boolean;
+  reason?: string;
+}
 
 class VoiceEngineImpl implements SpeechProvider {
   private enabled = true;
-  /**
-   * 当前全局生效的朗读语速倍速（合法区间 0.60 ~ 1.50，默认 0.95x）
-   * 显式声明为 number 类型，防止因 VOICE_RATE_CONFIG 经 Object.freeze 冻结导致推断为字面量 0.95
-   */
+  /** 当前全局生效的朗读语速倍速（合法区间 0.60 ~ 1.50，默认 0.95x） */
   private rate: number = VOICE_RATE_CONFIG.defaultRate;
   private zhLocalVoice: SpeechSynthesisVoice | null = null;
-  /** 共享且经用户手势预热解锁的 Audio 单例（解决安卓异步自动切题无法播放音频的核心利器） */
+  /** 共享且经用户手势预热解锁的 Audio 单例（解决安卓异步自动切题无法播放音频） */
   private sharedAudio: HTMLAudioElement | null = null;
   /** 强引用当前原生朗读实例，防止 V8 提前 GC 截断语音并便于中断时解绑回调 */
   private currentUtterance: SpeechSynthesisUtterance | null = null;
@@ -111,7 +122,7 @@ class VoiceEngineImpl implements SpeechProvider {
           return;
         }
 
-        // 严格优先筛选本地离线中文语音，避免国内安卓设备选中无法连通的 Google 云端语音
+        // 严格优先筛选本地离线中文语音，避免国内安卓设备误选无法连通的 Google 云端语音
         const chineseVoices = voices.filter((v) =>
           /^(zh([-_]CN|[-_]Hans)?|cmn([-_]Hans)?)/i.test(v.lang)
         );
@@ -135,8 +146,32 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
+   * 判断当前运行产物是否为独立离线单文件构建版本
+   * 双重检测保障：优先读取编译期静态注入的 `__OFFLINE_BUILD__`，并辅以离线内联脚本 DOM 标识兜底
+   */
+  public isOfflineBuild(): boolean {
+    if (typeof __OFFLINE_BUILD__ === 'boolean' && __OFFLINE_BUILD__) {
+      return true;
+    }
+    if (typeof document !== 'undefined' && document.getElementById('offlineAppBundle') !== null) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 实时探测设备当前是否处于联网状态（仅当浏览器明确报告 offline 时返回 false）
+   */
+  public isNetworkOnline(): boolean {
+    if (typeof navigator === 'undefined') {
+      return true;
+    }
+    return navigator.onLine !== false;
+  }
+
+  /**
    * 宽容检测浏览器是否暴露原生 Web SpeechSynthesis API
-   * 说明：部分安卓定制内核中 `typeof SpeechSynthesisUtterance` 为 'object'，因此采用存在性判断避免误杀
+   * 说明：部分安卓定制内核中 `typeof SpeechSynthesisUtterance` 为 'object'，故采用存在性判断防误杀
    */
   public hasNativeTtsApi(): boolean {
     if (typeof window === 'undefined') {
@@ -151,10 +186,25 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 查询当前环境是否具备任意可用语音播放能力（含原生 TTS 或 HTML5 Audio 在线中文语音）
+   * 检测当前时刻是否可以正常发声（综合考量原生 TTS 健康度、联网态与 HTML5 Audio 能力）
    */
-  public isAnySpeechAvailable(): boolean {
-    return this.hasNativeTtsApi() || typeof Audio !== 'undefined';
+  public canSpeakRightNow(): SpeechAvailabilityCheck {
+    if (this.nativeTtsHealthy && this.hasNativeTtsApi()) {
+      return { ok: true };
+    }
+    if (typeof Audio !== 'undefined' && this.isNetworkOnline()) {
+      return { ok: true };
+    }
+    if (!this.isNetworkOnline()) {
+      return {
+        ok: false,
+        reason: '当前处于断网状态且浏览器未提供本地中文语音，连网或改用 Chrome / Edge 即可朗读'
+      };
+    }
+    return {
+      ok: false,
+      reason: '当前设备暂不支持音频播放，请检查系统媒体音量或换用系统浏览器'
+    };
   }
 
   /**
@@ -162,17 +212,24 @@ class VoiceEngineImpl implements SpeechProvider {
    */
   public getEngineDiagnostics(): { mode: ActiveVoiceMode; label: string } {
     if (this.nativeTtsHealthy && this.hasNativeTtsApi()) {
+      const localLabel = this.zhLocalVoice
+        ? `系统本地中文语音（${this.zhLocalVoice.name}）`
+        : '系统默认本地中文语音引擎';
       return {
         mode: 'native-tts',
-        label: this.zhLocalVoice
-          ? `系统本地中文语音（${this.zhLocalVoice.name}）`
-          : '系统默认中文语音引擎'
+        label: this.isNetworkOnline() ? localLabel : `${localLabel} · 纯离线运行`
       };
     }
     if (typeof Audio !== 'undefined') {
+      if (this.isNetworkOnline()) {
+        return {
+          mode: 'online-audio',
+          label: '安卓兼容高清在线语音（联网自动兜底中）'
+        };
+      }
       return {
-        mode: 'online-audio',
-        label: '安卓兼容高清在线语音（已自动启用）'
+        mode: 'offline-no-tts',
+        label: '已断网 · 当前浏览器未提供本地中文语音（连网后自动恢复）'
       };
     }
     return {
@@ -325,7 +382,6 @@ class VoiceEngineImpl implements SpeechProvider {
 
   /**
    * 为 HTMLAudioElement 应用当前语速并开启跨浏览器音调保持（preservesPitch）
-   * 通过结构化兼容接口安全写入标准属性及厂商前缀，兼容全部主流移动端与桌面端内核
    */
   private applyAudioRate(audio: HTMLAudioElement): void {
     const pitchAudio = audio as unknown as VendorPitchAudioCompat;
@@ -362,7 +418,7 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 安全释放当前原生朗读实例并解绑事件回调，杜绝中断后过期回调误触发
+   * 安全释放当前原生朗读实例并解绑事件回调
    */
   private releaseCurrentUtterance(): void {
     const active = this.currentUtterance;
@@ -421,7 +477,7 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 统一语音播报总入口（三层策略自动择优与无感容错降级）
+   * 统一语音播报总入口（三层策略自动择优；断网纯本地零外联，联网自动兜底在线中文语音）
    */
   public speak(text: string, audioClipKey?: string): void {
     const cleanText = String(text || '').trim();
@@ -457,12 +513,12 @@ class VoiceEngineImpl implements SpeechProvider {
       return;
     }
 
-    // 策略 2 & 3：原生 TTS 健康时优先原生，原生不可用或被安卓静默吞音时秒切在线中文音频流
+    // 策略 2 & 3：优先本地原生 TTS；断网严禁外联，联网时自动启用在线中文音频兜底
     this.dispatchTtsChain(cleanText, currentToken, didCancelNative);
   }
 
   /**
-   * 调度策略 2（原生 TTS）与策略 3（安卓兼容在线中文语音）
+   * 调度策略 2（本地原生 TTS）与策略 3（仅联网时启用的在线中文语音兜底）
    */
   private dispatchTtsChain(text: string, token: number, afterNativeCancel: boolean): void {
     if (this.nativeTtsHealthy && this.hasNativeTtsApi()) {
@@ -479,11 +535,17 @@ class VoiceEngineImpl implements SpeechProvider {
       return;
     }
 
-    this.speakViaOnlineAudio(text, token);
+    // 原生 TTS 不可用：若设备当前联网则自动无缝启用在线中文语音；若彻底断网则静默跳过零外联
+    if (this.isNetworkOnline()) {
+      this.speakViaOnlineAudio(text, token);
+    } else {
+      this.notifySpeaking(false);
+    }
   }
 
   /**
-   * 执行浏览器原生 TTS，并应用当前用户设定的朗读语速（this.rate）
+   * 执行浏览器原生 TTS，并挂接真实发声健康探测：
+   * 仅当设备处于联网状态时才向第 3 层在线语音降级，断网环境下绝不发起无效外网请求
    */
   private executeNativeTtsWithFallback(text: string, token: number): void {
     if (!this.hasNativeTtsApi() || token !== this.speakToken) {
@@ -511,7 +573,7 @@ class VoiceEngineImpl implements SpeechProvider {
 
       let started = false;
 
-      const fallbackToOnline = (): void => {
+      const handleNativeUnavailable = (): void => {
         if (token !== this.speakToken) return;
         this.clearNativeHealthTimer();
         this.releaseCurrentUtterance();
@@ -521,7 +583,11 @@ class VoiceEngineImpl implements SpeechProvider {
           // 忽略异常
         }
         this.nativeTtsHealthy = false;
-        this.speakViaOnlineAudio(text, token);
+        if (this.isNetworkOnline()) {
+          this.speakViaOnlineAudio(text, token);
+        } else {
+          this.notifySpeaking(false);
+        }
       };
 
       utter.onstart = () => {
@@ -552,7 +618,7 @@ class VoiceEngineImpl implements SpeechProvider {
           this.notifySpeaking(false);
           return;
         }
-        fallbackToOnline();
+        handleNativeUnavailable();
       };
 
       synth.speak(utter);
@@ -568,20 +634,25 @@ class VoiceEngineImpl implements SpeechProvider {
             synth.resume();
           }
           if (!synth.speaking) {
-            fallbackToOnline();
+            handleNativeUnavailable();
           }
         } catch {
-          fallbackToOnline();
+          handleNativeUnavailable();
         }
       }, NATIVE_TTS_HEALTH_TIMEOUT_MS);
     } catch {
       this.nativeTtsHealthy = false;
-      this.speakViaOnlineAudio(text, token);
+      if (this.isNetworkOnline()) {
+        this.speakViaOnlineAudio(text, token);
+      } else {
+        this.notifySpeaking(false);
+      }
     }
   }
 
   /**
-   * 按中文标点将较长语句切分为短句队列（每段 <= 45 字），保证在线语音流秒级起播且不被截断
+   * 按中文标点将较长语句切分为短句队列（每段 <= 45 字）
+   * 采用无零宽后行断言的通用正则，100% 兼容所有桌面浏览器、旧版 iOS Safari 与国产安卓 WebView
    */
   private splitTextIntoChunks(text: string): string[] {
     const cleaned = text.replace(/\s+/g, ' ').trim();
@@ -589,10 +660,8 @@ class VoiceEngineImpl implements SpeechProvider {
       return [cleaned];
     }
 
-    const rawParts = cleaned
-      .split(/(?<=[。！？!?，,；;])/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    const matched = cleaned.match(/[^。！？!?，,；;]+[。！？!?，,；;]*/g);
+    const rawParts = (matched ?? [cleaned]).map((s) => s.trim()).filter((s) => s.length > 0);
 
     const chunks: string[] = [];
     let buffer = '';
@@ -611,13 +680,18 @@ class VoiceEngineImpl implements SpeechProvider {
   }
 
   /**
-   * 策略 3：通过共享 HTMLAudioElement 顺序播放多线路在线中文语音流
+   * 策略 3：仅在设备联网时通过共享 HTMLAudioElement 顺序播放多线路在线中文语音流
    */
   private speakViaOnlineAudio(text: string, token: number): void {
+    if (!this.isNetworkOnline()) {
+      this.notifySpeaking(false);
+      return;
+    }
+
     const chunks = this.splitTextIntoChunks(text);
     const playChunkAt = (chunkIdx: number): void => {
       if (token !== this.speakToken) return;
-      if (chunkIdx >= chunks.length) {
+      if (chunkIdx >= chunks.length || !this.isNetworkOnline()) {
         this.notifySpeaking(false);
         return;
       }
@@ -627,7 +701,7 @@ class VoiceEngineImpl implements SpeechProvider {
 
       const tryProvider = (attemptOffset: number): void => {
         if (token !== this.speakToken) return;
-        if (attemptOffset >= totalProviders) {
+        if (attemptOffset >= totalProviders || !this.isNetworkOnline()) {
           this.notifySpeaking(false);
           return;
         }

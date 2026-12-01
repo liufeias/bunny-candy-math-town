@@ -1,18 +1,20 @@
 {
   "name": "bunny-candy-math-town",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
-  "description": "小兔甜甜糖果屋——面向小学一年级儿童的可扩展多学科益智互动学习游戏平台（支持电脑、平板与手机横竖屏自适应、自动全屏、全安卓浏览器三层语音兼容、语音语速自由调节与插件化知识扩展）",
+  "description": "小兔甜甜糖果屋——面向小学一年级儿童的可扩展多学科益智互动学习游戏平台（支持电脑、平板与手机横竖屏自适应、自动全屏、全安卓浏览器三层语音兼容、语音语速调节、学习记录导入导出与独立离线单文件版）",
   "engines": {
     "node": ">=20.0.0",
     "npm": ">=10.0.0"
   },
   "scripts": {
-    "dev": "vite --host",
+    "dev": "vite --config vite.config.ts --host",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --host"
+    "build": "tsc --noEmit && vite build --config vite.config.ts",
+    "build:offline": "tsc --noEmit && vite build --config vite.config.ts --mode offline",
+    "build:all": "tsc --noEmit && vite build --config vite.config.ts && vite build --config vite.config.ts --mode offline",
+    "preview": "vite preview --config vite.config.ts --host"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

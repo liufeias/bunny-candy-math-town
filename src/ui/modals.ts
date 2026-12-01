@@ -1,13 +1,18 @@
 /**
  * =============================================================================
  * 统一模态弹窗中心（src/ui/modals.ts）
- * 本次升级（v2.2.0）：
- *   - 在家长中心【难度与系统设置】标签页中新增“语音朗读语速调节”交互面板：
- *     支持【慢速 0.75x / 标准 0.95x / 稍快 1.15x / 快速 1.35x】四档一键快选，
- *     同时提供 0.60x ~ 1.50x（步进 0.05x）无级精细滑块；
- *     拖动或点击档位后实时写入本地存储并同步至 VoiceEngine，松手/选档可立刻点
- *     “试听”检验当前语速是否最适合孩子。
- *   - 完整保留贴纸收集册、多学科动态学情诊断报告、每 5 题结算礼盒与安全清理逻辑。
+ * 本次升级（v2.3.0）：
+ *   1. 在家长中心【难度与系统设置】标签页新增“学习记录备份与恢复（导出 / 导入）”功能：
+ *      - 一键导出 JSON 备份文件：使用 Blob + ObjectURL 安全触发浏览器下载，支持离线单文件
+ *        跨版本升级、换手机/换平板无损迁移星星、贴纸与全部学情统计；
+ *      - 一键导入 JSON 备份文件：兼容现代 `file.text()` 与传统 `FileReader` 双路径读取，
+ *        前置校验文件大小（<= 512KB）与 `StorageEngine.importBackupJson()` 严格 Schema
+ *        清洗，导入成功立即刷新全站状态，选错或损坏文件给出明确友好的中文错误提示。
+ *   2. 新增离线单文件运行模式与持久化存储状态提示：
+ *      - 当处于受限本地文件沙箱（`!StorageEngine.isPersistenceAvailable()`）时，给出清晰
+ *        温馨提示，建议换用完整浏览器打开或通过“导出备份”保存进度；
+ *      - 离线单文件模式下展示简洁的运行状态说明（断网纯本地、有网自动启用在线语音兜底）。
+ *   3. 完整保留贴纸收集册、多学科动态学情诊断报告、语速调节滑块+四档预设与结算礼盒。
  * =============================================================================
  */
 
@@ -24,6 +29,9 @@ import { showStageToast } from '../core/utils';
 import { VoiceEngine } from '../core/voice';
 import { animalSvg } from './svg-factory';
 
+/** 允许选择导入的最大备份文件字节数（512KB） */
+const MAX_IMPORT_FILE_BYTES = 512 * 1024;
+
 /** 家长控制中心弹窗回调契约 */
 export interface ParentCenterCallbacks {
   /** 全部已注册的学科插件列表（用于动态渲染难度选择与多学科诊断报告） */
@@ -34,6 +42,8 @@ export interface ParentCenterCallbacks {
   onOrientationChange: (pref: OrientationPreference) => void;
   /** 家长修改了语音开关、语速或音效开关 */
   onAudioPrefsChange: () => void;
+  /** 家长成功导入学习记录备份后的全站状态同步回调 */
+  onImportSuccess: () => void;
   /** 家长确认清空全部学习进度与统计 */
   onResetAllData: () => void;
 }
@@ -45,6 +55,54 @@ export interface RoundSettlementOptions {
   totalStars: number;
   onReplayRound: () => void;
   onBackToLobby: () => void;
+}
+
+/**
+ * 高兼容性本地文件文本读取器（优先使用标准 file.text()，旧版安卓 WebView 自动降级 FileReader）
+ */
+function readFileAsText(file: File): Promise<string> {
+  if (typeof file.text === 'function') {
+    return file.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(typeof reader.result === 'string' ? reader.result : '');
+    };
+    reader.onerror = () => {
+      reject(new Error('文件读取失败'));
+    };
+    reader.readAsText(file, 'utf-8');
+  });
+}
+
+/**
+ * 触发浏览器下载 UTF-8 JSON 备份文件，并延时回收 ObjectURL 避免移动端下载中断
+ */
+function triggerJsonFileDownload(filename: string, jsonContent: string): boolean {
+  try {
+    const blob = new Blob([jsonContent], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // 忽略回收异常
+      }
+    }, 1800);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -114,7 +172,7 @@ export function openStickerAlbumModal(): void {
 }
 
 /**
- * 弹窗 2：打开家长控制中心（含“动态多学科学情报告”与“学习设置”双标签页）
+ * 弹窗 2：打开家长控制中心（含“动态多学科学情报告”与“难度与系统设置”双标签页）
  */
 export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
   const layer = document.getElementById('modalLayer');
@@ -183,10 +241,29 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
     `;
   };
 
-  /** 动态渲染通用声音/语速/屏幕偏好与全部学科难度档位配置 */
+  /** 动态渲染通用声音/语速/屏幕偏好、备份导入导出、离线状态与各学科难度配置 */
   const buildSettingsTabHtml = (): string => {
     const save = StorageEngine.getData();
     const voiceDiag = VoiceEngine.getEngineDiagnostics();
+    const persistenceOk = StorageEngine.isPersistenceAvailable();
+    const offlineBuild = VoiceEngine.isOfflineBuild();
+
+    const envNotices: string[] = [];
+    if (!persistenceOk) {
+      envNotices.push(
+        '⚠️ 检测到当前浏览器沙箱限制本地写入，关闭页面后星星进度可能不会自动保留。建议换用 Chrome / Edge / 系统完整浏览器打开，或在离开前点击下方“导出备份”。'
+      );
+    }
+    if (offlineBuild) {
+      envNotices.push(
+        `📦 当前正在运行【独立离线单文件版】（${VoiceEngine.isNetworkOnline() ? '已联网，原生语音不可用时自动启用在线中文语音兜底' : '已断网，纯本地零外联运行中'}）。`
+      );
+    }
+
+    const envNoticeHtml =
+      envNotices.length > 0
+        ? `<div class="report-advice" style="margin-top:0; margin-bottom:10px;">${envNotices.join('<br/>')}</div>`
+        : '';
 
     const difficultyRows = callbacks.modules
       .map((mod) => {
@@ -226,6 +303,7 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
     }).join('');
 
     return `
+      ${envNoticeHtml}
       ${difficultyRows}
 
       <div class="parent-setting-row">
@@ -291,6 +369,29 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
           <option value="landscape" ${save.orientationPref === 'landscape' ? 'selected' : ''}>固定横屏模式</option>
           <option value="portrait" ${save.orientationPref === 'portrait' ? 'selected' : ''}>固定竖屏模式</option>
         </select>
+      </div>
+
+      <!-- 学习记录导入与导出（跨设备/离线单文件升级无损迁移进度） -->
+      <div class="parent-setting-row">
+        <div>
+          <strong>学习记录备份与恢复</strong>
+          <small>导出或导入 JSON 备份，换设备或升级离线单文件不丢星星</small>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+          <button type="button" id="pcExportBackup" class="jelly-btn jelly-sm jelly-blue">
+            导出记录
+          </button>
+          <button type="button" id="pcImportBackup" class="jelly-btn jelly-sm jelly-soft">
+            导入记录
+          </button>
+          <input
+            type="file"
+            id="pcImportFileInput"
+            accept=".json,application/json"
+            style="display:none;"
+            aria-label="选择学习记录备份文件"
+          />
+        </div>
       </div>
 
       <div class="parent-setting-row" style="border-color:#fecaca; background:#fef2f2;">
@@ -373,6 +474,11 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
 
       backdrop.querySelector('#pcTestVoice')?.addEventListener('click', () => {
         AudioEngine.pop();
+        const check = VoiceEngine.canSpeakRightNow();
+        if (!check.ok) {
+          showStageToast(check.reason ?? '当前环境暂不支持语音播报', 3200);
+          return;
+        }
         VoiceEngine.speakTest();
         showStageToast(`正在以 ${VoiceEngine.getRate().toFixed(2)}x 语速试听`, 2200);
       });
@@ -386,7 +492,6 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
         renderModal();
       });
 
-      // 精细滑块拖动：实时更新语速显示与引擎倍速，松手时自动落盘并提示
       const rateSlider = backdrop.querySelector<HTMLInputElement>('#pcVoiceRateSlider');
       rateSlider?.addEventListener('input', () => {
         const nextRate = StorageEngine.setVoiceRate(Number(rateSlider.value));
@@ -399,7 +504,6 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
         showStageToast(`语音语速已设为 ${VoiceEngine.getRate().toFixed(2)}x`, 1600);
       });
 
-      // 常用档位一键快选（慢速 / 标准 / 稍快 / 快速）
       backdrop.querySelectorAll<HTMLButtonElement>('.js-rate-preset').forEach((chip) => {
         chip.addEventListener('click', () => {
           const targetRate = Number(chip.dataset.rate);
@@ -427,6 +531,64 @@ export function openParentCenterModal(callbacks: ParentCenterCallbacks): void {
         AudioEngine.pop();
         callbacks.onOrientationChange(val);
         showStageToast('屏幕方向偏好已保存');
+      });
+
+      // 导出学习记录 JSON 文件
+      backdrop.querySelector('#pcExportBackup')?.addEventListener('click', () => {
+        AudioEngine.pop();
+        const json = StorageEngine.exportBackupJson();
+        const filename = StorageEngine.buildBackupFilename();
+        const downloaded = triggerJsonFileDownload(filename, json);
+        if (downloaded) {
+          showStageToast('学习记录备份文件已开始下载，请妥善保存', 2800);
+        } else {
+          AudioEngine.gentleHint();
+          showStageToast('当前浏览器拦截了文件下载，请换用 Chrome / Edge 后再导出', 3200);
+        }
+      });
+
+      // 导入学习记录 JSON 文件（支持前置体积校验、严格 Schema 清洗与失败容错）
+      const importBtn = backdrop.querySelector<HTMLButtonElement>('#pcImportBackup');
+      const importInput = backdrop.querySelector<HTMLInputElement>('#pcImportFileInput');
+
+      importBtn?.addEventListener('click', () => {
+        AudioEngine.pop();
+        if (!importInput) return;
+        // 每次拉起文件选择前先清空 value，确保重复选择同名文件也能正常触发 change 事件
+        importInput.value = '';
+        importInput.click();
+      });
+
+      importInput?.addEventListener('change', () => {
+        const file = importInput.files?.[0];
+        if (!file) return;
+
+        if (file.size > MAX_IMPORT_FILE_BYTES) {
+          AudioEngine.gentleHint();
+          showStageToast('导入失败：所选文件超过 512KB，请选择正确的备份 JSON 文件', 3200);
+          importInput.value = '';
+          return;
+        }
+
+        void readFileAsText(file)
+          .then((text) => {
+            const result = StorageEngine.importBackupJson(text);
+            if (!result.ok) {
+              AudioEngine.gentleHint();
+              showStageToast(result.message, 3400);
+              return;
+            }
+            AudioEngine.success();
+            closeAllModals();
+            callbacks.onImportSuccess();
+          })
+          .catch(() => {
+            AudioEngine.gentleHint();
+            showStageToast('读取所选备份文件失败，请确认文件未被占用或损坏', 3200);
+          })
+          .finally(() => {
+            importInput.value = '';
+          });
       });
 
       backdrop.querySelector('#pcResetData')?.addEventListener('click', () => {

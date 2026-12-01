@@ -1,10 +1,14 @@
 /**
  * =============================================================================
  * 应用外壳与全局场景状态机中枢（src/shell/app.ts）
- * 本次升级要点（v2.2.0）：
- *   - 应用启动时自动将本地存档中保存的 `voiceRate` 同步注入 `VoiceEngine.setRate()`，
- *     确保每次重新打开网页均自动恢复家长/孩子偏好的朗读语速；
- *   - 在家长中心音频偏好变更回调与一键重置数据回调中，同步刷新 `VoiceEngine.setRate()`。
+ * 本次升级要点（v2.3.0）：
+ *   1. 对接家长中心学习记录导入成功回调（onImportSuccess）：
+ *      导入备份文件后，原子同步音效开关、语音开关、语速倍速、屏幕方向偏好、
+ *      活跃学科 ID 与全部星星计数，并平滑刷新回到糖果小镇大厅，确保界面与数据 100% 一致。
+ *   2. 接入全新的实时语音能力校验接口 `VoiceEngine.canSpeakRightNow()`：
+ *      在断网且无本地原生 TTS 时，给家长/孩子展示精准、友好的中文排查提示，
+ *      联网或原生 TTS 正常时即刻丝滑发声。
+ *   3. 完整保留自动全屏双阶策略、防误触护盾、单例键盘调度与 5 题通关结算闭环。
  * =============================================================================
  */
 
@@ -83,7 +87,7 @@ class GameAppImpl {
     });
     KeyboardDispatcher.init();
 
-    // 3. 初始化木琴音效引擎与全安卓兼容三层中文语音引擎（同步上次保存的朗读语速）
+    // 3. 初始化木琴音效引擎与全端在线/离线自适应中文语音引擎
     AudioEngine.setEnabled(save.sfxEnabled);
     AudioEngine.init();
     VoiceEngine.setEnabled(save.voiceEnabled);
@@ -416,8 +420,9 @@ class GameAppImpl {
 
       if (nextVoice) {
         AudioEngine.pop();
-        if (!VoiceEngine.isAnySpeechAvailable()) {
-          showStageToast('当前设备暂不支持音频播放，请检查系统媒体音量', 2800);
+        const check = VoiceEngine.canSpeakRightNow();
+        if (!check.ok) {
+          showStageToast(check.reason ?? '当前环境暂不支持语音播报', 3200);
           return;
         }
         showStageToast('语音读题已开启', 1600);
@@ -431,8 +436,9 @@ class GameAppImpl {
 
     document.getElementById('hudReplayVoiceBtn')?.addEventListener('click', () => {
       AudioEngine.pop();
-      if (!VoiceEngine.isAnySpeechAvailable()) {
-        showStageToast('当前设备暂不支持音频播放，请检查系统媒体音量', 2800);
+      const check = VoiceEngine.canSpeakRightNow();
+      if (!check.ok) {
+        showStageToast(check.reason ?? '当前环境暂不支持语音播报', 3200);
         return;
       }
       if (!VoiceEngine.isEnabled()) {
@@ -474,6 +480,18 @@ class GameAppImpl {
   }
 
   /**
+   * 将当前 StorageEngine 中的偏好状态一次性同步至全部运行时引擎（供导入/重置后复用）
+   */
+  private syncEnginesFromStorage(): void {
+    const fresh = StorageEngine.getData();
+    AudioEngine.setEnabled(fresh.sfxEnabled);
+    VoiceEngine.setEnabled(fresh.voiceEnabled);
+    VoiceEngine.setRate(fresh.voiceRate);
+    ViewportEngine.setPreference(fresh.orientationPref);
+    this.activeModuleId = getModuleById(fresh.activeSubjectId).id;
+  }
+
+  /**
    * 打开家长控制与动态多学科诊断报告中心
    */
   private openParentCenter(): void {
@@ -498,14 +516,15 @@ class GameAppImpl {
         AudioEngine.setEnabled(d.sfxEnabled);
         this.syncVoiceToggleUi();
       },
+      onImportSuccess: () => {
+        this.syncEnginesFromStorage();
+        const stars = StorageEngine.getData().stars;
+        this.enterLobby(false);
+        showStageToast(`学习记录导入成功！已恢复 ${stars} 颗星星与全部设置`, 3000);
+      },
       onResetAllData: () => {
         StorageEngine.resetAll();
-        const fresh = StorageEngine.getData();
-        AudioEngine.setEnabled(fresh.sfxEnabled);
-        VoiceEngine.setEnabled(fresh.voiceEnabled);
-        VoiceEngine.setRate(fresh.voiceRate);
-        ViewportEngine.setPreference(fresh.orientationPref);
-        this.activeModuleId = getModuleById(fresh.activeSubjectId).id;
+        this.syncEnginesFromStorage();
         this.enterLobby(false);
         showStageToast('已清空全部记录，可以重新开始闯关啦！', 2400);
       }

@@ -1,14 +1,15 @@
 /**
  * =============================================================================
- * 高容错多学科持久化存储与学情统计服务（src/core/storage.ts）
+ * 高容错多学科持久化存储、学情统计与存档导入导出服务（src/core/storage.ts）
  * 设计目标：
- *   1. 对 localStorage 读写执行全方位异常保护，兼容浏览器隐私模式与存储配额溢出。
- *   2. 对读取出的历史存档执行严格 Schema 清洗与字段归一化，防止版本升级导致崩溃。
- *   3. 支持多学科独立难度档位与能力维度统计（按 `${moduleId}:${skillKey}` 隔离存储）。
- * 本次扩展（v2.2.0）：
- *   - 导出全局统一的语音语速范围常量 VOICE_RATE_CONFIG 与常用档位预设 VOICE_RATE_PRESETS；
- *   - 持久化并严格校验 `voiceRate` 参数（合法区间 0.60 ~ 1.50，精度保留两位小数），
- *     兼容旧版无该字段的历史存档并自动平滑回退至 0.95x 柔和标准语速。
+ *   1. 对 localStorage 读写执行全方位异常保护，兼容浏览器隐私模式、file:// 沙箱
+ *      与存储配额溢出，绝不因存储受限而导致白屏或交互中断。
+ *   2. 启动期自动执行持久化探针检测（isPersistenceAvailable），明确感知当前环境是否
+ *      可跨次保存进度，供家长中心展示克制、友好的状态说明。
+ *   3. 提供企业级学习记录备份导出与校验导入能力（exportBackupJson / importBackupJson）：
+ *      - 支持离线单文件跨版本升级、换手机/换平板无损迁移孩子的星星、贴纸与学情统计；
+ *      - 严格校验文件大小、JSON 合法性、应用指纹标识与字段结构，彻底防御损坏文件、
+ *        无关配置文件以及原型链污染（__proto__ / constructor / prototype）风险。
  * =============================================================================
  */
 
@@ -23,6 +24,19 @@ import { clamp } from './utils';
 
 export const STORAGE_KEY = 'bunny_candy_math_town_v2';
 
+/** 本地存储可用性探针临时键名 */
+const STORAGE_PROBE_KEY = '__bunny_candy_storage_probe__';
+
+/** 备份导出文件格式协议标识与版本 */
+const BACKUP_APP_ID = 'bunny-candy-math-town';
+const BACKUP_FORMAT_VERSION = 1;
+
+/** 允许导入的最大备份文件字符长度（512KB，防止误选大型图片或视频造成内存飙升） */
+const MAX_IMPORT_JSON_LENGTH = 512 * 1024;
+
+/** 防原型链污染黑名单键名集合 */
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** 全局统一的语音语速安全物理边界与默认配置（全端单一事实来源） */
 export const VOICE_RATE_CONFIG = Object.freeze({
   min: 0.6,
@@ -31,7 +45,7 @@ export const VOICE_RATE_CONFIG = Object.freeze({
   step: 0.05
 });
 
-/** 家长中心常用语速快捷档位预设（兼顾听障/低龄慢速启蒙与熟练孩童提速需求） */
+/** 家长中心常用语速快捷档位预设（兼顾低龄慢速启蒙与熟练孩童提速需求） */
 export const VOICE_RATE_PRESETS: ReadonlyArray<{ label: string; rate: number }> = Object.freeze([
   { label: '慢速', rate: 0.75 },
   { label: '标准', rate: 0.95 },
@@ -63,6 +77,19 @@ export const STICKER_CATALOG: readonly StickerItem[] = Object.freeze([
   { id: 's12', name: '糖果城堡', requiredStars: 36, emoji: '🏰', bgColor: '#f3e8ff' }
 ]);
 
+/** 备份导出文件标准化信封结构 */
+export interface BackupFileEnvelope {
+  app: string;
+  formatVersion: number;
+  exportedAt: string;
+  data: SaveDataSchema;
+}
+
+/** 备份导入执行结果联合类型 */
+export type BackupImportResult =
+  | { ok: true; data: SaveDataSchema }
+  | { ok: false; message: string };
+
 const VALID_ORIENTATIONS = new Set<OrientationPreference>(['auto', 'landscape', 'portrait']);
 
 /**
@@ -76,8 +103,16 @@ export function normalizeVoiceRate(raw: unknown): number {
   return Math.round(bounded * 100) / 100;
 }
 
+/**
+ * 校验对象键名是否安全（阻断原型链污染及超长异常键）
+ */
+function isSafeRecordKey(key: string): boolean {
+  return key.length > 0 && key.length <= 100 && !FORBIDDEN_OBJECT_KEYS.has(key);
+}
+
 class StorageEngineImpl {
   private state: SaveDataSchema = this.createDefaultState();
+  private persistenceAvailable = true;
 
   /**
    * 构造默认初始存档对象
@@ -100,24 +135,32 @@ class StorageEngineImpl {
   }
 
   /**
-   * 从本地存储加载并执行严格 Schema 清洗（向后兼容旧版无 voiceRate 字段的存档）
+   * 探测当前运行环境（特别是 file:// 或安卓 content:// 本地打开场景）是否支持持久化写入
    */
-  public load(): SaveDataSchema {
-    let rawParsed: unknown = null;
+  private probeLocalStorage(): boolean {
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        rawParsed = JSON.parse(raw);
+      if (typeof window === 'undefined' || !window.localStorage) {
+        return false;
       }
+      window.localStorage.setItem(STORAGE_PROBE_KEY, '1');
+      const readBack = window.localStorage.getItem(STORAGE_PROBE_KEY);
+      window.localStorage.removeItem(STORAGE_PROBE_KEY);
+      return readBack === '1';
     } catch {
-      rawParsed = null;
+      return false;
     }
+  }
 
+  /**
+   * 统一严格 Schema 清洗与防污染归一化（供 load() 与 importBackupJson() 共同复用）
+   */
+  private sanitizeSchema(rawParsed: unknown): SaveDataSchema {
     const def = this.createDefaultState();
     const src = rawParsed && typeof rawParsed === 'object' ? (rawParsed as Record<string, unknown>) : {};
 
-    // 1. 清洗基础数值与开关字段
-    const stars = Number.isFinite(Number(src.stars)) ? Math.max(0, Math.floor(Number(src.stars))) : 0;
+    // 1. 清洗基础数值与开关字段（星星数安全上限 999999 防溢出）
+    const rawStars = Number(src.stars);
+    const stars = Number.isFinite(rawStars) ? Math.min(999999, Math.max(0, Math.floor(rawStars))) : 0;
     const voiceEnabled = typeof src.voiceEnabled === 'boolean' ? src.voiceEnabled : def.voiceEnabled;
     const voiceRate = normalizeVoiceRate(src.voiceRate);
     const sfxEnabled = typeof src.sfxEnabled === 'boolean' ? src.sfxEnabled : def.sfxEnabled;
@@ -126,8 +169,10 @@ class StorageEngineImpl {
         ? (src.orientationPref as OrientationPreference)
         : def.orientationPref;
     const activeSubjectId =
-      typeof src.activeSubjectId === 'string' && src.activeSubjectId.trim().length > 0
-        ? src.activeSubjectId
+      typeof src.activeSubjectId === 'string' &&
+      src.activeSubjectId.trim().length > 0 &&
+      src.activeSubjectId.trim().length <= 64
+        ? src.activeSubjectId.trim()
         : def.activeSubjectId;
 
     // 2. 清洗多学科难度映射
@@ -135,8 +180,8 @@ class StorageEngineImpl {
     if (src.moduleDifficulties && typeof src.moduleDifficulties === 'object') {
       const rawDiffs = src.moduleDifficulties as Record<string, unknown>;
       for (const [k, v] of Object.entries(rawDiffs)) {
-        if (typeof v === 'string' && v.length > 0) {
-          moduleDifficulties[k] = v;
+        if (isSafeRecordKey(k) && typeof v === 'string' && v.trim().length > 0 && v.length <= 48) {
+          moduleDifficulties[k] = v.trim();
         }
       }
     }
@@ -146,7 +191,7 @@ class StorageEngineImpl {
     if (src.moduleFlags && typeof src.moduleFlags === 'object') {
       const rawFlags = src.moduleFlags as Record<string, unknown>;
       for (const [k, v] of Object.entries(rawFlags)) {
-        if (typeof v === 'boolean') {
+        if (isSafeRecordKey(k) && typeof v === 'boolean') {
           moduleFlags[k] = v;
         }
       }
@@ -157,16 +202,20 @@ class StorageEngineImpl {
     if (src.stats && typeof src.stats === 'object') {
       const rawStats = src.stats as Record<string, unknown>;
       for (const [k, v] of Object.entries(rawStats)) {
-        if (v && typeof v === 'object') {
+        if (isSafeRecordKey(k) && v && typeof v === 'object') {
           const item = v as Record<string, unknown>;
-          const total = Number.isFinite(Number(item.total)) ? Math.max(0, Math.floor(Number(item.total))) : 0;
-          const ok = Number.isFinite(Number(item.ok)) ? Math.min(total, Math.max(0, Math.floor(Number(item.ok)))) : 0;
+          const rawTotal = Number(item.total);
+          const rawOk = Number(item.ok);
+          const total = Number.isFinite(rawTotal)
+            ? Math.min(999999, Math.max(0, Math.floor(rawTotal)))
+            : 0;
+          const ok = Number.isFinite(rawOk) ? Math.min(total, Math.max(0, Math.floor(rawOk))) : 0;
           stats[k] = { ok, total };
         }
       }
     }
 
-    this.state = {
+    return {
       version: 2,
       stars,
       voiceEnabled,
@@ -178,24 +227,127 @@ class StorageEngineImpl {
       moduleFlags,
       stats
     };
+  }
 
+  /**
+   * 从本地存储加载并执行持久化探针与严格 Schema 清洗
+   */
+  public load(): SaveDataSchema {
+    this.persistenceAvailable = this.probeLocalStorage();
+
+    let rawParsed: unknown = null;
+    if (this.persistenceAvailable) {
+      try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          rawParsed = JSON.parse(raw);
+        }
+      } catch {
+        rawParsed = null;
+      }
+    }
+
+    this.state = this.sanitizeSchema(rawParsed);
     return this.state;
   }
 
   /**
-   * 立即持久化当前完整存档
+   * 立即持久化当前完整存档；写入受限时平滑退化为当前会话内存态
    */
   public save(): void {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      this.persistenceAvailable = true;
     } catch {
-      // 隐私模式或存储配额不足时静默容错，保障前台运行不中断
+      this.persistenceAvailable = false;
     }
   }
 
-  /** 获取只读存档快照 */
+  /**
+   * 查询当前浏览器打开方式是否支持持久化保存学习记录
+   */
+  public isPersistenceAvailable(): boolean {
+    return this.persistenceAvailable;
+  }
+
+  /** 获取当前存档引用快照 */
   public getData(): SaveDataSchema {
     return this.state;
+  }
+
+  /**
+   * 生成带日期标识的中文备份文件名（用于浏览器一键下载保存）
+   */
+  public buildBackupFilename(): string {
+    const now = new Date();
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    const dateStamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+    return `小兔甜甜糖果屋-学习记录-${dateStamp}.json`;
+  }
+
+  /**
+   * 导出标准化 JSON 学习记录备份字符串（含应用标识、格式版本、导出时间与完整数据）
+   */
+  public exportBackupJson(): string {
+    const cleanSnapshot = this.sanitizeSchema(this.state);
+    const envelope: BackupFileEnvelope = {
+      app: BACKUP_APP_ID,
+      formatVersion: BACKUP_FORMAT_VERSION,
+      exportedAt: new Date().toISOString(),
+      data: cleanSnapshot
+    };
+    return `${JSON.stringify(envelope, null, 2)}\n`;
+  }
+
+  /**
+   * 校验并导入学习记录备份 JSON（支持标准导出信封格式与原始存档格式，防御非法/损坏文件）
+   */
+  public importBackupJson(rawText: string): BackupImportResult {
+    if (typeof rawText !== 'string' || rawText.trim().length === 0) {
+      return { ok: false, message: '导入失败：所选文件内容为空，请选择正确的学习记录备份文件。' };
+    }
+
+    if (rawText.length > MAX_IMPORT_JSON_LENGTH) {
+      return { ok: false, message: '导入失败：文件体积过大，请选择本应用导出的 JSON 备份文件。' };
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return { ok: false, message: '导入失败：文件不是合法的 JSON 格式，可能已损坏或选错了文件。' };
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, message: '导入失败：备份文件数据结构无效，请重新导出后再试。' };
+    }
+
+    const record = parsed as Record<string, unknown>;
+    let payload: unknown = null;
+
+    // 优先匹配标准导出信封（强校验应用标识，防止误导其他网站的 JSON 文件）
+    if (record.app === BACKUP_APP_ID && record.data && typeof record.data === 'object' && !Array.isArray(record.data)) {
+      payload = record.data;
+    } else if (
+      typeof record.version === 'number' &&
+      typeof record.stars === 'number' &&
+      record.stats &&
+      typeof record.stats === 'object'
+    ) {
+      // 兼容直接导入未包裹信封的原始 SaveDataSchema 数据
+      payload = record;
+    } else {
+      return {
+        ok: false,
+        message: '导入失败：该文件不是“小兔甜甜糖果屋”导出的学习记录备份文件。'
+      };
+    }
+
+    const sanitized = this.sanitizeSchema(payload);
+    this.state = sanitized;
+    this.save();
+
+    return { ok: true, data: this.state };
   }
 
   /**
